@@ -23,8 +23,7 @@
 
 	"mounts": [
 		"source=msensor-build-${devcontainerId},target=${containerWorkspaceFolder}/build,type=volume",
-		"source=msensor-venv-${devcontainerId},target=${containerWorkspaceFolder}/client/.venv,type=volume",
-		"source=opencode-sessions,target=/root/.local/share/opencode,type=volume"
+		"source=msensor-venv-${devcontainerId},target=${containerWorkspaceFolder}/client/.venv,type=volume"
 	],
 	"runArgs": [
 		"--privileged",
