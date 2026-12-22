@@ -74,6 +74,28 @@ bool ScanPlayer::next() {
 
 void ScanPlayer::reset() { offset_ = 0; }
 
+bool ScanPlayer::contains(sensors::RecordingEntry::EntryCase kind) const {
+  // RecordingEntry is only a oneof, so a serialized entry starts with the tag
+  // of its member: (field number << 3) | 2 (length-delimited), one byte for
+  // field numbers below 16. EntryCase values are the field numbers.
+  const auto tag =
+      static_cast<unsigned char>((static_cast<int>(kind) << 3) | 2);
+  std::size_t offset = 0;
+  std::uint64_t size = 0;
+  while (num_bytes_ - offset >= sizeof(size)) {
+    std::memcpy(&size, memory_map_ + offset, sizeof(size));
+    offset += sizeof(size);
+    if (size > num_bytes_ - offset) {
+      break;
+    }
+    if (size > 0 && static_cast<unsigned char>(memory_map_[offset]) == tag) {
+      return true;
+    }
+    offset += size;
+  }
+  return false;
+}
+
 const sensors::RecordingEntry &ScanPlayer::getLastEntry() const {
   return entry_;
 }

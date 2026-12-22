@@ -11,9 +11,19 @@
 
 namespace msensor {
 
+namespace {
+/// How far ahead of the last LiDAR/IMU stamp a camera stamp may be and still
+/// be waited for; beyond it the two are taken to be on different clocks.
+constexpr uint64_t kMaxCameraLeadNs = 1'000'000'000;
+} // namespace
+
 RecordingSensorDriver::RecordingSensorDriver(const std::filesystem::path &file,
                                              double speed, bool start_paused)
-    : player_(file), speed_(speed), paused_(start_paused) {
+    : player_(file),
+      has_camera_frames_(player_.contains(sensors::RecordingEntry::kCamera)),
+      has_sensor_entries_(player_.contains(sensors::RecordingEntry::kScan) ||
+                          player_.contains(sensors::RecordingEntry::kImu)),
+      speed_(speed), paused_(start_paused) {
   if (!std::isfinite(speed) || speed < 0.0) {
     throw std::invalid_argument("Playback speed must be non-negative");
   }
@@ -41,6 +51,11 @@ void RecordingSensorDriver::setScanCallback(ScanCallback callback) {
 
 void RecordingSensorDriver::setImuCallback(ImuCallback callback) {
   imu_callback_.setCallback(std::move(callback));
+}
+
+void RecordingSensorDriver::setRecordedFrameCallback(
+    RecordedFrameCallback callback) {
+  camera_callback_.setCallback(std::move(callback));
 }
 
 void RecordingSensorDriver::setPaused(bool paused) {
@@ -180,6 +195,10 @@ void RecordingSensorDriver::run(std::stop_token st) {
     const auto &entry = player_.getLastEntry();
 
     uint64_t timestamp_ns = 0;
+    // Whether this entry's stamp is on the pacing clock: it is then waited for
+    // and may move the clock's origin.
+    bool clock_entry = true;
+    bool wait_for_it = true;
     switch (entry.entry_case()) {
     case sensors::RecordingEntry::kScan:
       timestamp_ns = entry.scan().header().timestamp();
@@ -187,11 +206,21 @@ void RecordingSensorDriver::run(std::stop_token st) {
     case sensors::RecordingEntry::kImu:
       timestamp_ns = entry.imu().header().timestamp();
       break;
+    case sensors::RecordingEntry::kCamera:
+      timestamp_ns = entry.camera().header().timestamp();
+      if (has_sensor_entries_) {
+        clock_entry = false;
+        wait_for_it =
+            have_emitted_timestamp &&
+            (timestamp_ns <= last_emitted_timestamp_ns ||
+             timestamp_ns - last_emitted_timestamp_ns <= kMaxCameraLeadNs);
+      }
+      break;
     default:
-      continue;
+      continue; // a kind this build does not know
     }
 
-    if (!have_origin) {
+    if (!have_origin && clock_entry) {
       origin_ns = timestamp_ns;
       have_origin = true;
     }
@@ -230,7 +259,7 @@ void RecordingSensorDriver::run(std::stop_token st) {
       }
 
       const double current_speed = pacing_speed;
-      if (current_speed <= 0.0 || timestamp_ns <= origin_ns) {
+      if (current_speed <= 0.0 || !wait_for_it || timestamp_ns <= origin_ns) {
         break;
       }
 
@@ -270,11 +299,16 @@ void RecordingSensorDriver::run(std::stop_token st) {
     case sensors::RecordingEntry::kImu:
       imu_callback_.emit(fromProtobuf(entry.imu()));
       break;
+    case sensors::RecordingEntry::kCamera:
+      camera_callback_.emit(entry.camera());
+      break;
     default:
       break;
     }
-    last_emitted_timestamp_ns = timestamp_ns;
-    have_emitted_timestamp = true;
+    if (clock_entry) {
+      last_emitted_timestamp_ns = timestamp_ns;
+      have_emitted_timestamp = true;
+    }
   }
 
   finished_.store(true);

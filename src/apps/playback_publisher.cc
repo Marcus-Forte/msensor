@@ -1,3 +1,4 @@
+#include "msensor/recorder/recording_camera.hh"
 #include "msensor/recorder/recording_driver.hh"
 #include "msensor_server.hh"
 
@@ -128,8 +129,15 @@ int main(int argc, char **argv) {
       std::make_shared<msensor::RecordingSensorDriver>(file, speed, !autoplay);
   driver->init();
 
+  // Without recorded frames there is no camera: CameraService answers
+  // UNAVAILABLE.
+  std::shared_ptr<msensor::ICamera> camera;
+  if (driver->hasCameraFrames()) {
+    camera = std::make_shared<msensor::RecordingCamera>(driver);
+  }
+
   msensor::SensorsServer server(
-      {.imu = driver, .lidar = driver},
+      {.adc = nullptr, .camera = camera, .imu = driver, .lidar = driver},
       {.listen_address = "0.0.0.0:" + std::to_string(port)});
   server.start();
 
@@ -137,8 +145,9 @@ int main(int argc, char **argv) {
   driver->startSampling();
 
   std::cout << "Loaded " << file << " at speed " << speed << " (0 = max); "
-            << (autoplay ? "playing" : "paused")
-            << " at start. Space: play/pause, r: rewind, "
+            << (autoplay ? "playing" : "paused") << " at start"
+            << (camera ? ", with camera frames" : "")
+            << ". Space: play/pause, r: rewind, "
                "Right/Left: speed up/down, Ctrl-C: quit."
             << std::endl;
 

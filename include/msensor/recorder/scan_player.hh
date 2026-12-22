@@ -30,6 +30,12 @@ public:
   bool next();
   /// Rewind to the first entry.
   void reset();
+  /// True if the recording holds at least one entry of `kind`. It walks the
+  /// framing and reads only the first byte of each entry (the tag of the oneof
+  /// member), so it is cheap; a damaged tail ends the walk without an error
+  /// (next() reports it). Does not move the player.
+  bool contains(sensors::RecordingEntry::EntryCase kind) const;
+
   /// Retrieve the last decoded entry.
   const sensors::RecordingEntry &getLastEntry() const;
 

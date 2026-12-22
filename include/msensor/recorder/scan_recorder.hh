@@ -11,19 +11,20 @@
 #include "msensor/interface/ILidar.hh"
 
 namespace sensors {
+class CameraStreamReply;
 class RecordingEntry;
 }
 
 namespace msensor {
 
 /**
- * @brief Thread-safe recorder for LiDAR scans and IMU samples.
+ * @brief Thread-safe recorder for LiDAR scans, IMU samples and camera frames.
  *
  * Each record() appends one entry, a native-endian `uint64_t` byte count
  * followed by a serialized `sensors::RecordingEntry`, and flushes the file, so
  * a killed recorder loses at most the entry being written. ScanPlayer reads
- * this format. All members are guarded by one mutex per recorder, so a LiDAR
- * and an IMU thread can record concurrently.
+ * this format. All members are guarded by one mutex per recorder, so one thread
+ * per sensor can record concurrently.
  */
 class ScanRecorder {
 public:
@@ -62,6 +63,15 @@ public:
   void record(const IMUData &imu);
 
   /**
+   * @brief Records a camera frame as the message a CameraService streams; its
+   * image bytes are stored as they are. Taking the protobuf message keeps this
+   * library free of OpenCV. Thread-safe. Ignored unless the recording has
+   * started.
+   *
+   */
+  void record(const sensors::CameraStreamReply &frame);
+
+  /**
    * @brief Stops the recording.
    *
    */
@@ -83,6 +93,7 @@ private:
   // fields keep their capacity between records.
   std::unique_ptr<sensors::RecordingEntry> scan_entry_;
   std::unique_ptr<sensors::RecordingEntry> imu_entry_;
+  std::unique_ptr<sensors::RecordingEntry> camera_entry_;
   std::vector<std::uint8_t> buffer_;
 };
 

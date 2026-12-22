@@ -6,8 +6,10 @@
 #include <exception>
 #include <format>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
+#include "msensor/conversions/camera_conversions.hh"
 #include "msensor/file/file.hh"
 #include "msensor/log/log.hh"
 #include "msensor/recorder/scan_recorder.hh"
@@ -67,6 +69,8 @@ struct BusRecorder::Impl {
   ScanRecorder recorder;
   StreamState<Scan3DI> lidar;
   StreamState<IMUData> imu;
+  StreamState<CameraFrame> camera;
+  sensors::CameraStreamReply camera_message; // writer thread; keeps capacity
 };
 
 BusRecorder::BusRecorder(std::shared_ptr<SensorBus> bus,
@@ -77,8 +81,14 @@ BusRecorder::BusRecorder(std::shared_ptr<SensorBus> bus,
                                         : std::make_shared<File>())) {
   options_.scan_queue = std::max<size_t>(1, options_.scan_queue);
   options_.imu_queue = std::max<size_t>(1, options_.imu_queue);
+  options_.camera_queue = std::max<size_t>(1, options_.camera_queue);
+  if (options_.jpeg_quality < 0 || options_.jpeg_quality > 100) {
+    throw std::invalid_argument(std::format(
+        "JPEG quality must be in [0, 100], got {}", options_.jpeg_quality));
+  }
   impl_->lidar.name = "LiDAR scans";
   impl_->imu.name = "IMU samples";
+  impl_->camera.name = "camera frames";
 }
 
 BusRecorder::~BusRecorder() {
@@ -104,9 +114,15 @@ void BusRecorder::start(const std::string &filename) {
   if (started_) {
     throw std::logic_error("BusRecorder is already started.");
   }
-  if (!bus_ || (!bus_->lidar() && !bus_->imu())) {
+  Topic<CameraFrame> *camera =
+      bus_ && options_.camera ? bus_->camera() : nullptr;
+  if (!bus_ || (!bus_->lidar() && !bus_->imu() && !camera)) {
     throw std::logic_error(
-        "BusRecorder needs a bus with a LiDAR or an IMU topic.");
+        "BusRecorder needs a bus with a topic to record (LiDAR, IMU or, if "
+        "requested, camera).");
+  }
+  if (options_.camera && !camera) {
+    log::warn("Recorder: there is no camera to record.");
   }
 
   // Open the file first: a failure leaves nothing attached to the drivers.
@@ -135,17 +151,27 @@ void BusRecorder::start(const std::string &filename) {
         wake();
       });
     }
+    if (camera) {
+      impl_->camera.sub = camera->subscribe(options_.camera_queue);
+      impl_->camera.sub->setWakeHook([this, watched = impl_->camera.sub.get()] {
+        impl_->camera.warnOnDrop(*watched, options_.camera_queue);
+        wake();
+      });
+    }
     writer_ = std::jthread([this](std::stop_token st) { run(st); });
   } catch (...) {
     impl_->imu.sub.reset();
     impl_->lidar.sub.reset();
+    impl_->camera.sub.reset();
     impl_->recorder.stop();
     throw;
   }
   started_ = true;
-  log::info("Recorder: recording to {} (LiDAR queue {}, IMU queue {}).",
+  log::info("Recorder: recording to {} (LiDAR queue {}, IMU queue {}, camera "
+            "queue {}).",
             filename_, impl_->lidar.sub ? options_.scan_queue : 0,
-            impl_->imu.sub ? options_.imu_queue : 0);
+            impl_->imu.sub ? options_.imu_queue : 0,
+            impl_->camera.sub ? options_.camera_queue : 0);
 }
 
 void BusRecorder::run(std::stop_token st) {
@@ -168,6 +194,7 @@ void BusRecorder::drain() {
   // and is written before it. A producer that outpaces the disk cannot keep
   // one pass going, because the counts are fixed here.
   const size_t scans = impl_->lidar.sub ? impl_->lidar.sub->size() : 0;
+  const size_t frames = impl_->camera.sub ? impl_->camera.sub->size() : 0;
   const size_t imus = impl_->imu.sub ? impl_->imu.sub->size() : 0;
 
   const auto pass = [this](auto &stream, size_t count) {
@@ -177,7 +204,12 @@ void BusRecorder::drain() {
         break;
       }
       try {
-        impl_->recorder.record(*sample);
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*sample)>,
+                                     CameraFrame>) {
+          writeFrame(*sample);
+        } else {
+          impl_->recorder.record(*sample);
+        }
         stream.written.fetch_add(1, std::memory_order_relaxed);
       } catch (const std::exception &e) {
         stream.failed.fetch_add(1, std::memory_order_relaxed);
@@ -191,7 +223,17 @@ void BusRecorder::drain() {
     }
   };
   pass(impl_->imu, imus);
+  pass(impl_->camera, frames);
   pass(impl_->lidar, scans);
+}
+
+void BusRecorder::writeFrame(const CameraFrame &frame) {
+  sensors::CameraStreamReply &message = impl_->camera_message;
+  toProtobuf(frame, message, options_.jpeg_quality);
+  if (message.image_data().empty()) {
+    throw std::runtime_error("the frame has no image or cannot be encoded");
+  }
+  impl_->recorder.record(message);
 }
 
 BusRecorderStats BusRecorder::stop() {
@@ -212,12 +254,19 @@ BusRecorderStats BusRecorder::stop() {
   if (impl_->lidar.sub) {
     impl_->lidar.dropped_final = impl_->lidar.sub->dropped();
   }
+  if (impl_->camera.sub) {
+    impl_->camera.dropped_final = impl_->camera.sub->dropped();
+  }
   final_stats_ = {};
   final_stats_.lidar = {impl_->lidar.sub != nullptr,
                         impl_->lidar.written.load(), impl_->lidar.dropped_final,
                         impl_->lidar.failed.load()};
   final_stats_.imu = {impl_->imu.sub != nullptr, impl_->imu.written.load(),
                       impl_->imu.dropped_final, impl_->imu.failed.load()};
+  final_stats_.camera = {
+      impl_->camera.sub != nullptr, impl_->camera.written.load(),
+      impl_->camera.dropped_final, impl_->camera.failed.load()};
+  impl_->camera.sub.reset();
   impl_->imu.sub.reset();
   impl_->lidar.sub.reset();
 
@@ -238,6 +287,7 @@ BusRecorderStats BusRecorder::stop() {
   log::info("Recorder: stopped, {} closed.", filename_);
   line("LiDAR scans", final_stats_.lidar);
   line("IMU samples", final_stats_.imu);
+  line("camera frames", final_stats_.camera);
   return final_stats_;
 }
 
@@ -251,6 +301,8 @@ BusRecorderStats BusRecorder::stats() const {
                impl_->lidar.dropped(), impl_->lidar.failed.load()};
   out.imu = {impl_->imu.sub != nullptr, impl_->imu.written.load(),
              impl_->imu.dropped(), impl_->imu.failed.load()};
+  out.camera = {impl_->camera.sub != nullptr, impl_->camera.written.load(),
+                impl_->camera.dropped(), impl_->camera.failed.load()};
   return out;
 }
 

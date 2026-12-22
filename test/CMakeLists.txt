@@ -15,7 +15,7 @@ gtest_discover_tests(test_recorder)
 
 add_executable(test_client_server src/test_client_server.cc)
 target_include_directories(test_client_server PRIVATE mocks)
-target_link_libraries(test_client_server msensor::server msensor::bus_recorder msensor::scan_recorder msensor::sim_lidar msensor::sim_imu msensor::sim_camera gtest_main gtest gmock)
+target_link_libraries(test_client_server msensor::server msensor::bus_recorder msensor::recording_camera msensor::scan_recorder msensor::sim_lidar msensor::sim_imu msensor::sim_camera gtest_main gtest gmock)
 gtest_discover_tests(test_client_server)
 
 add_executable(test_conversions src/test_conversions.cc)
@@ -39,7 +39,7 @@ target_link_libraries(test_sequence_gap_counter msensor::server gtest_main gtest
 gtest_discover_tests(test_sequence_gap_counter)
 
 add_executable(test_recording_driver src/test_recording_driver.cc)
-target_link_libraries(test_recording_driver msensor::scan_recorder msensor::file gtest_main gtest)
+target_link_libraries(test_recording_driver msensor::recording_camera msensor::scan_recorder msensor::file gtest_main gtest)
 gtest_discover_tests(test_recording_driver)
 
 add_executable(test_sim_drivers src/test_sim_drivers.cc)

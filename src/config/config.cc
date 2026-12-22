@@ -291,6 +291,8 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
     config.sim.adc = readBoolMember(*sim, "adc", config.sim.adc, "sim");
   }
 
+  config.recording.camera_jpeg_quality = config.camera.jpeg_quality;
+
   if (const auto *recording = readObjectMember(document, "recording")) {
     config.recording.enable = readBoolMember(
         *recording, "enable", config.recording.enable, "recording");
@@ -310,6 +312,23 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
       throw std::runtime_error("'recording.imu_queue' must be positive.");
     }
     config.recording.imu_queue = static_cast<std::size_t>(imu_queue);
+    config.recording.camera = readBoolMember(
+        *recording, "camera", config.recording.camera, "recording");
+    const int camera_queue = readIntMember(
+        *recording, "camera_queue",
+        static_cast<int>(config.recording.camera_queue), "recording");
+    if (camera_queue <= 0) {
+      throw std::runtime_error("'recording.camera_queue' must be positive.");
+    }
+    config.recording.camera_queue = static_cast<std::size_t>(camera_queue);
+    config.recording.camera_jpeg_quality =
+        readIntMember(*recording, "camera_jpeg_quality",
+                      config.recording.camera_jpeg_quality, "recording");
+    if (config.recording.camera_jpeg_quality < 0 ||
+        config.recording.camera_jpeg_quality > 100) {
+      throw std::runtime_error(
+          "'recording.camera_jpeg_quality' must be in [0, 100].");
+    }
   }
 
   config.icm20948.i2c_bus = icm20948_bus.value_or(config.ads1115.i2c_bus);

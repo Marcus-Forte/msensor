@@ -409,3 +409,81 @@ TEST(ScanPlayerTest, ReleasesMappingAndDescriptor) {
   EXPECT_EQ(openFileDescriptors(), fds_before);
   EXPECT_FALSE(isMapped(path));
 }
+
+namespace {
+/// Appends one framed entry of raw bytes, as a newer writer might.
+void appendRawEntry(const std::filesystem::path &path,
+                    const std::string &payload) {
+  std::ofstream out(path, std::ios::binary | std::ios::app);
+  const std::uint64_t size = payload.size();
+  out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+  out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+}
+
+/// Field 9, length-delimited, "abc": a kind RecordingEntry does not have.
+const std::string kUnknownEntry{"\x4a\x03"
+                                "abc",
+                                5};
+} // namespace
+
+TEST(CameraRecording, FrameRoundTripsThroughRecorderAndPlayer) {
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("msensor_camera_" + std::to_string(::getpid()) + ".pbscan");
+  sensors::CameraStreamReply frame;
+  frame.mutable_header()->set_timestamp(123456789012ULL);
+  frame.mutable_header()->set_sequence_number(42);
+  frame.set_width(640);
+  frame.set_height(480);
+  frame.set_encoding(sensors::CameraEncoding::MJPEG);
+  frame.set_image_data(std::string("\xff\xd8\x00\x01\xff\xd9", 6));
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.record(frame); // ignored: not started
+    recorder.start(path.string());
+    recorder.record(IMUData{});
+    recorder.record(frame);
+  }
+  ScanPlayer player(path);
+  EXPECT_TRUE(player.contains(sensors::RecordingEntry::kCamera));
+  EXPECT_TRUE(player.contains(sensors::RecordingEntry::kImu));
+  EXPECT_FALSE(player.contains(sensors::RecordingEntry::kScan));
+  ASSERT_TRUE(player.next());
+  ASSERT_TRUE(player.getLastEntry().has_imu());
+  ASSERT_TRUE(player.next());
+  ASSERT_TRUE(player.getLastEntry().has_camera());
+  EXPECT_EQ(player.getLastEntry().camera().SerializeAsString(),
+            frame.SerializeAsString());
+  EXPECT_FALSE(player.next());
+  std::filesystem::remove(path);
+}
+
+TEST(CameraRecording, AnEntryOfAnUnknownKindIsReadAsEmptyAndSkippable) {
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("msensor_unknown_" + std::to_string(::getpid()) + ".pbscan");
+  std::filesystem::remove(path);
+  appendRawEntry(path, kUnknownEntry);
+  appendRawEntry(path, ""); // an entry with nothing set
+  sensors::RecordingEntry imu;
+  imu.mutable_imu()->set_ax(1.0F);
+  appendRawEntry(path, imu.SerializeAsString());
+
+  ScanPlayer player(path);
+  EXPECT_FALSE(player.contains(sensors::RecordingEntry::kCamera));
+  EXPECT_TRUE(player.contains(sensors::RecordingEntry::kImu));
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(player.next());
+    EXPECT_EQ(player.getLastEntry().entry_case(),
+              sensors::RecordingEntry::ENTRY_NOT_SET);
+  }
+  ASSERT_TRUE(player.next());
+  EXPECT_TRUE(player.getLastEntry().has_imu());
+  EXPECT_FALSE(player.next());
+
+  // A damaged tail ends the walk quietly; next() is what reports it.
+  std::ofstream(path, std::ios::binary | std::ios::app) << "xyz";
+  ScanPlayer damaged(path);
+  EXPECT_FALSE(damaged.contains(sensors::RecordingEntry::kCamera));
+  std::filesystem::remove(path);
+}

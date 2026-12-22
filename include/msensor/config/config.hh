@@ -74,6 +74,14 @@ public:
     std::string file;
     std::size_t scan_queue = 256;  ///< Scans held while the disk is behind; > 0.
     std::size_t imu_queue = 8192;  ///< IMU samples held while the disk is behind; > 0.
+    /// Record the camera too (when there is one). Off by default: images make
+    /// a recording many times larger.
+    bool camera = false;
+    std::size_t camera_queue =
+        16; ///< Frames held while the disk is behind; > 0.
+    /// 0..100, used when raw frames are encoded. When the file does not set
+    /// it, fromFile() uses camera.jpeg_quality.
+    int camera_jpeg_quality = 85;
   } recording;
 
   /// Throws std::runtime_error if the file cannot be read or parsed, or a
