@@ -25,6 +25,7 @@ Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/
 - Recording is `remote_recorder`'s job, also on the sensor host; `sensor_publisher` does not record.
 - mslam compiles msensor's headers as C++20.
 - Tests that need real gRPC use fixed ports and belong in the suites `SensorsServerTest`, `TestClientServer` or `ClientServerContent`, which `test-tsan` excludes by name.
+- Tests may use only GStreamer's core and base plugins: the build image has no others (no `jpegenc`, no `v4l2src`).
 - After a `.proto` change, regenerate `client/proto_gen/` (`client/README.md`).
 
 ## Gotchas

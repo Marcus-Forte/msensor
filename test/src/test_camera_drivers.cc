@@ -1,6 +1,6 @@
-// The camera drivers' JPEG encoding. OpenCvCamera runs on GStreamer's test
-// source, which needs no device; its tests are skipped where OpenCV has no
-// GStreamer.
+// The camera drivers' JPEG encoding. OpenCvCamera runs on GStreamer pipelines
+// that need no device and only the core and base plugins; its tests are skipped
+// where OpenCV has no GStreamer.
 #include "msensor/camera/jpeg.hh"
 #include "msensor/camera/opencv_camera.hh"
 #include "msensor/camera/sim_camera.hh"
@@ -9,11 +9,15 @@
 
 #include <opencv2/imgcodecs.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -139,12 +143,42 @@ TEST(OpenCvCamera, EncodesPixelsFromThePipeline) {
   EXPECT_LT(low.at(0).jpeg.size(), high.at(0).jpeg.size());
 }
 
-TEST(OpenCvCamera, PassesJpegFromThePipelineThrough) {
+TEST(OpenCvCamera, PassesJpegFromThePipelineThroughUnchanged) {
   if (!hasGStreamer()) {
     GTEST_SKIP() << "OpenCV has no GStreamer";
   }
-  expectDecodable(captureFrames(kTestSource + "jpegenc ! " + kSink,
-                                {.jpeg_source = true}, 3));
+  // Known JPEG images from a file, one buffer each, so that the test needs no
+  // encoder plugin (jpegenc is not in the build image). Equal sizes, because
+  // filesrc cuts the file into blocks; bytes after a JPEG's end are ignored.
+  std::vector<std::vector<uchar>> images;
+  size_t size = 0;
+  for (const int quality : {50, 70, 90}) {
+    images.push_back(encodeJpeg(makeImage(160, 120), quality));
+    size = std::max(size, images.back().size());
+  }
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("msensor_camera_" + std::to_string(::getpid()) + ".mjpeg");
+  {
+    std::ofstream file(path, std::ios::binary);
+    for (auto &image : images) {
+      image.resize(size);
+      file.write(reinterpret_cast<const char *>(image.data()),
+                 static_cast<std::streamsize>(size));
+    }
+  }
+  const auto frames = captureFrames(
+      "filesrc location=" + path.string() +
+          " blocksize=" + std::to_string(size) +
+          " ! image/jpeg,width=160,height=120,framerate=30/1 ! "
+          "appsink sync=false",
+      {.jpeg_source = true}, images.size());
+  std::filesystem::remove(path);
+
+  expectDecodable(frames);
+  ASSERT_EQ(frames.size(), images.size());
+  for (size_t i = 0; i < images.size(); ++i) {
+    EXPECT_EQ(frames[i].jpeg, images[i]) << "frame " << i;
+  }
 }
 
 } // namespace
