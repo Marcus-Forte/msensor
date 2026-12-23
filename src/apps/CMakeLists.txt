@@ -1,10 +1,6 @@
 # Applications
 
-# Sensor simulator
-add_executable(sim_publisher sim_publisher.cc)
-target_link_libraries(sim_publisher msensor::msensor msensor::sensor_factory msensor::config)
-
-# Publishers
+# Publisher
 add_executable(sensor_publisher sensor_publisher.cc)
 target_link_libraries(sensor_publisher msensor::msensor msensor::sensor_factory msensor::config msensor::bus_recorder)
 
@@ -19,7 +15,6 @@ include(GNUInstallDirs)
 set(msensor_install_targets
     sensor_publisher
     remote_recorder
-    sim_publisher
 )
 if(MSENSOR_INSTALL_PLAYBACK_PUBLISHER AND TARGET playback_publisher)
     list(APPEND msensor_install_targets playback_publisher)

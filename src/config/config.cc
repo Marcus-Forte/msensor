@@ -1,15 +1,20 @@
 #include "msensor/config/config.hh"
 
-#include <cmath>
 #include <fstream>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 #include <json/json.h>
 
+#include "msensor/log/log.hh"
+
 namespace msensor {
 namespace {
+
+/// The top-level keys fromFile() reads.
+constexpr std::string_view kSections[] = {"icm20948", "rplidar", "camera",
+                                          "mid360",   "sim",     "recording"};
 
 std::string qualified(const char *section, const char *key) {
   return *section ? std::string(section) + "." + key : std::string(key);
@@ -28,21 +33,6 @@ bool readBoolMember(const Json::Value &object, const char *key,
   }
 
   return value.asBool();
-}
-
-double readNumberMember(const Json::Value &object, const char *key,
-                        double default_value, const char *section = "") {
-  if (!object.isObject() || !object.isMember(key)) {
-    return default_value;
-  }
-
-  const auto &value = object[key];
-  if (!value.isNumeric()) {
-    throw std::runtime_error("Expected number for '" +
-                             qualified(section, key) + "'.");
-  }
-
-  return value.asDouble();
 }
 
 template <typename T, std::size_t N>
@@ -154,77 +144,21 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
     throw std::runtime_error("Top-level config must be a JSON object.");
   }
 
+  // A misspelled or removed section would otherwise be ignored silently.
+  for (const auto &key : document.getMemberNames()) {
+    if (!oneOf(std::string_view(key), kSections)) {
+      log::warn("Config {}: ignoring unknown key '{}'.", config_path.string(),
+                key);
+    }
+  }
+
   Config config;
 
-  if (const auto *use_sensors = readObjectMember(document, "use_sensors")) {
-    config.rplidar.enable =
-        readBoolMember(*use_sensors, "lidar", config.rplidar.enable, "use_sensors");
-    config.camera.enable =
-        readBoolMember(*use_sensors, "camera", config.camera.enable, "use_sensors");
-    config.icm20948.enable =
-        readBoolMember(*use_sensors, "icm20948", config.icm20948.enable, "use_sensors");
-    config.ads1115.enable =
-        readBoolMember(*use_sensors, "ads1115", config.ads1115.enable, "use_sensors");
-  }
-
-  config.ads1115.i2c_bus =
-      readIntMember(document, "i2c_bus", config.ads1115.i2c_bus);
-  config.rplidar.device = readStringMember(document, "lidar_device",
-                                           config.rplidar.device.string());
-  config.camera.pipeline =
-      readStringMember(document, "camera_pipeline", config.camera.pipeline);
-
-  // The ICM20948 shares the ADS1115 bus unless it names its own; the ADS1115
-  // value is only final after the sections below are parsed.
-  std::optional<int> icm20948_bus;
-
   if (const auto *icm20948 = readObjectMember(document, "icm20948")) {
-    if (icm20948->isMember("i2c_bus")) {
-      icm20948_bus = readIntMember(*icm20948, "i2c_bus", 0, "icm20948");
-    }
+    config.icm20948.i2c_bus = readIntMember(
+        *icm20948, "i2c_bus", config.icm20948.i2c_bus, "icm20948");
     config.icm20948.enable =
         readBoolMember(*icm20948, "enable", config.icm20948.enable, "icm20948");
-  }
-
-  if (const auto *ads1115 = readObjectMember(document, "ads1115")) {
-    config.ads1115.enable =
-        readBoolMember(*ads1115, "enable", config.ads1115.enable, "ads1115");
-    config.ads1115.i2c_bus =
-        readIntMember(*ads1115, "i2c_bus", config.ads1115.i2c_bus, "ads1115");
-
-    config.ads1115.gain =
-        readNumberMember(*ads1115, "gain", config.ads1115.gain, "ads1115");
-    bool gain_ok = false;
-    for (const double allowed : {6.144, 4.096, 2.048, 1.024, 0.512, 0.256}) {
-      gain_ok = gain_ok || std::fabs(config.ads1115.gain - allowed) < 1e-9;
-    }
-    if (!gain_ok) {
-      throw std::runtime_error("'ads1115.gain' must be one of 6.144, 4.096, "
-                               "2.048, 1.024, 0.512, 0.256 (volts).");
-    }
-
-    config.ads1115.data_rate = readIntMember(*ads1115, "data_rate",
-                                             config.ads1115.data_rate,
-                                             "ads1115");
-    if (!oneOf(config.ads1115.data_rate,
-               {8, 16, 32, 64, 128, 250, 475, 860})) {
-      throw std::runtime_error("'ads1115.data_rate' must be one of 8, 16, "
-                               "32, 64, 128, 250, 475, 860 (samples per "
-                               "second).");
-    }
-
-    config.ads1115.channel =
-        readIntMember(*ads1115, "channel", config.ads1115.channel, "ads1115");
-    if (config.ads1115.channel < 0 || config.ads1115.channel > 3) {
-      throw std::runtime_error("'ads1115.channel' must be in [0, 3].");
-    }
-
-    const double external_gain = readNumberMember(
-        *ads1115, "external_gain", config.ads1115.external_gain, "ads1115");
-    if (!(external_gain > 0.0) || !std::isfinite(external_gain)) {
-      throw std::runtime_error("'ads1115.external_gain' must be positive.");
-    }
-    config.ads1115.external_gain = static_cast<float>(external_gain);
   }
 
   if (const auto *rplidar = readObjectMember(document, "rplidar")) {
@@ -288,7 +222,6 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
     config.sim.imu = readBoolMember(*sim, "imu", config.sim.imu, "sim");
     config.sim.camera =
         readBoolMember(*sim, "camera", config.sim.camera, "sim");
-    config.sim.adc = readBoolMember(*sim, "adc", config.sim.adc, "sim");
   }
 
   config.recording.camera_jpeg_quality = config.camera.jpeg_quality;
@@ -330,8 +263,6 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
           "'recording.camera_jpeg_quality' must be in [0, 100].");
     }
   }
-
-  config.icm20948.i2c_bus = icm20948_bus.value_or(config.ads1115.i2c_bus);
 
   return config;
 }

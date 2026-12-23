@@ -395,11 +395,11 @@ TEST(SensorsServerTest, StartThrowsWhenTheAddressCannotBeBound) {
   server.stop(); // still safe
 }
 
-TEST(SensorsServerTest, LegacyPositionalConstructorServesLikeTheSensorsOne) {
+TEST(SensorsServerTest, ServesASingleSensor) {
   const std::string address = "127.0.0.1:50074";
   auto lidar = std::make_shared<msensor::SimLidar>(true);
   lidar->startSampling();
-  msensor::SensorsServer server(nullptr, nullptr, nullptr, lidar, address);
+  msensor::SensorsServer server({.lidar = lidar}, {.listen_address = address});
   server.start();
   msensor::SensorsRemoteClient client(address);
 
@@ -785,7 +785,7 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
       std::make_shared<msensor::RecordingSensorDriver>(path, 1.0, true);
   auto camera = std::make_shared<msensor::RecordingCamera>(driver);
   msensor::SensorsServer server(
-      {.adc = nullptr, .camera = camera, .imu = driver, .lidar = nullptr},
+      {.camera = camera, .imu = driver, .lidar = nullptr},
       {.listen_address = address});
   server.start();
   driver->startSampling(); // paused until the client is there
@@ -831,7 +831,7 @@ TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
       std::make_shared<msensor::RecordingSensorDriver>(path, 0.0, true);
   EXPECT_FALSE(driver->hasCameraFrames());
   msensor::SensorsServer server(
-      {.adc = nullptr, .camera = nullptr, .imu = driver, .lidar = nullptr},
+      {.camera = nullptr, .imu = driver, .lidar = nullptr},
       {.listen_address = address});
   server.start();
 

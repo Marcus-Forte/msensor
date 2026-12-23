@@ -2,9 +2,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
+#include <vector>
+
+#include "msensor/log/log.hh"
 
 #ifndef MSENSOR_SOURCE_DIR
 #error "MSENSOR_SOURCE_DIR must be defined"
@@ -14,8 +19,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using msensor::Config;
-
-constexpr float DefaultExternalGain = (10.0f + 5.1f) / 5.1f;
 
 class ConfigTest : public ::testing::Test {
 protected:
@@ -42,9 +45,9 @@ TEST_F(ConfigTest, EmptyObjectGivesDefaults) {
   const Config c = load("{}");
   EXPECT_FALSE(c.icm20948.enable);
   EXPECT_EQ(c.icm20948.i2c_bus, 1);
-  EXPECT_TRUE(c.rplidar.enable);
+  EXPECT_FALSE(c.rplidar.enable);
   EXPECT_EQ(c.rplidar.device, fs::path("/dev/ttyUSB0"));
-  EXPECT_TRUE(c.camera.enable);
+  EXPECT_FALSE(c.camera.enable);
   EXPECT_EQ(c.camera.encoding, "raw");
   EXPECT_EQ(c.camera.pipeline, Config{}.camera.pipeline);
   EXPECT_EQ(c.camera.jpeg_quality, 85);
@@ -53,16 +56,9 @@ TEST_F(ConfigTest, EmptyObjectGivesDefaults) {
   EXPECT_EQ(c.mid360.accumulate_scan_count, 100u);
   EXPECT_EQ(c.mid360.mode, "normal");
   EXPECT_EQ(c.mid360.scan_pattern, "non_repetitive");
-  EXPECT_FALSE(c.ads1115.enable);
-  EXPECT_EQ(c.ads1115.i2c_bus, 1);
-  EXPECT_DOUBLE_EQ(c.ads1115.gain, 6.144);
-  EXPECT_EQ(c.ads1115.data_rate, 8);
-  EXPECT_EQ(c.ads1115.channel, 0);
-  EXPECT_FLOAT_EQ(c.ads1115.external_gain, DefaultExternalGain);
   EXPECT_FALSE(c.sim.lidar);
   EXPECT_FALSE(c.sim.imu);
   EXPECT_FALSE(c.sim.camera);
-  EXPECT_FALSE(c.sim.adc);
   EXPECT_FALSE(c.recording.enable);
   EXPECT_TRUE(c.recording.file.empty());
   EXPECT_EQ(c.recording.scan_queue, 256u);
@@ -152,81 +148,66 @@ TEST_F(ConfigTest, RecordingRejectsBadValues) {
 
 TEST_F(ConfigTest, PerSensorKeys) {
   const Config c = load(R"({
-    "icm20948": {"enable": true},
-    "rplidar": {"enable": false, "device": "/dev/ttyUSB7"},
-    "camera": {"enable": false, "pipeline": "videotestsrc ! appsink",
+    "icm20948": {"enable": true, "i2c_bus": 3},
+    "rplidar": {"enable": true, "device": "/dev/ttyUSB7"},
+    "camera": {"enable": true, "pipeline": "videotestsrc ! appsink",
                "encoding": "jpeg"},
     "mid360": {"enable": true, "config": "/abs/m.json",
-               "accumulate_scan_count": 7},
-    "ads1115": {"enable": true, "i2c_bus": 3}
+               "accumulate_scan_count": 7}
   })");
   EXPECT_TRUE(c.icm20948.enable);
-  EXPECT_FALSE(c.rplidar.enable);
+  EXPECT_EQ(c.icm20948.i2c_bus, 3);
+  EXPECT_TRUE(c.rplidar.enable);
   EXPECT_EQ(c.rplidar.device, fs::path("/dev/ttyUSB7"));
-  EXPECT_FALSE(c.camera.enable);
+  EXPECT_TRUE(c.camera.enable);
   EXPECT_EQ(c.camera.pipeline, "videotestsrc ! appsink");
   EXPECT_EQ(c.camera.encoding, "jpeg");
   EXPECT_TRUE(c.mid360.enable);
   EXPECT_EQ(c.mid360.config, "/abs/m.json");
   EXPECT_EQ(c.mid360.accumulate_scan_count, 7u);
-  EXPECT_TRUE(c.ads1115.enable);
-  EXPECT_EQ(c.ads1115.i2c_bus, 3);
 }
 
-TEST_F(ConfigTest, LegacyKeys) {
+TEST_F(ConfigTest, UnknownTopLevelKeysWarnAndAreIgnored) {
+  std::vector<std::string> warnings;
+  msensor::log::setSink([&](msensor::log::Level level, std::string_view text) {
+    if (level == msensor::log::Level::warn) {
+      warnings.emplace_back(text);
+    }
+  });
+  // Sections and keys of earlier versions, whatever their type.
   const Config c = load(R"({
-    "use_sensors": {"lidar": false, "camera": false, "icm20948": true,
-                    "ads1115": true},
-    "i2c_bus": 4,
-    "lidar_device": "/dev/ttyLegacy",
-    "camera_pipeline": "legacy ! pipeline"
+    "ads1115": {"enable": true, "i2c_bus": 6},
+    "use_sensors": {"lidar": true},
+    "lidar_device": 4,
+    "sim": {"imu": true}
   })");
+  msensor::log::setSink({});
+  EXPECT_TRUE(c.sim.imu);
   EXPECT_FALSE(c.rplidar.enable);
-  EXPECT_FALSE(c.camera.enable);
-  EXPECT_TRUE(c.icm20948.enable);
-  EXPECT_TRUE(c.ads1115.enable);
-  EXPECT_EQ(c.ads1115.i2c_bus, 4);
-  EXPECT_EQ(c.rplidar.device, fs::path("/dev/ttyLegacy"));
-  EXPECT_EQ(c.camera.pipeline, "legacy ! pipeline");
+  EXPECT_EQ(c.icm20948.i2c_bus, 1);
+  ASSERT_EQ(warnings.size(), 3u);
+  for (const char *key : {"'ads1115'", "'lidar_device'", "'use_sensors'"}) {
+    EXPECT_TRUE(std::ranges::any_of(warnings, [&](const std::string &text) {
+      return text.contains(key);
+    })) << key;
+  }
 }
 
-TEST_F(ConfigTest, NewKeysHappyPath) {
+TEST_F(ConfigTest, ModeAndSimKeys) {
   const Config c = load(R"({
-    "ads1115": {"gain": 2.048, "data_rate": 860, "channel": 3,
-                "external_gain": 2.5},
     "camera": {"jpeg_quality": 40},
     "mid360": {"mode": "power_save", "scan_pattern": "low_frame_rate"},
-    "sim": {"lidar": true, "imu": true, "camera": true, "adc": true}
+    "sim": {"lidar": true, "imu": true, "camera": true}
   })");
-  EXPECT_DOUBLE_EQ(c.ads1115.gain, 2.048);
-  EXPECT_EQ(c.ads1115.data_rate, 860);
-  EXPECT_EQ(c.ads1115.channel, 3);
-  EXPECT_FLOAT_EQ(c.ads1115.external_gain, 2.5f);
   EXPECT_EQ(c.camera.jpeg_quality, 40);
   EXPECT_EQ(c.mid360.mode, "power_save");
   EXPECT_EQ(c.mid360.scan_pattern, "low_frame_rate");
   EXPECT_TRUE(c.sim.lidar);
   EXPECT_TRUE(c.sim.imu);
   EXPECT_TRUE(c.sim.camera);
-  EXPECT_TRUE(c.sim.adc);
 }
 
-TEST_F(ConfigTest, AllAllowedAds1115Values) {
-  for (const char *gain : {"6.144", "4.096", "2.048", "1.024", "0.512", "0.256"}) {
-    EXPECT_NO_THROW(load(std::string(R"({"ads1115":{"gain":)") + gain + "}}"))
-        << gain;
-  }
-  for (int rate : {8, 16, 32, 64, 128, 250, 475, 860}) {
-    EXPECT_EQ(load("{\"ads1115\":{\"data_rate\":" + std::to_string(rate) + "}}")
-                  .ads1115.data_rate,
-              rate);
-  }
-  for (int channel = 0; channel <= 3; ++channel) {
-    EXPECT_EQ(
-        load("{\"ads1115\":{\"channel\":" + std::to_string(channel) + "}}")
-            .ads1115.channel,
-        channel);
-  }
+TEST_F(ConfigTest, AllAllowedValues) {
   for (const char *pattern : {"non_repetitive", "repetitive", "low_frame_rate"}) {
     EXPECT_EQ(load(std::string(R"({"mid360":{"scan_pattern":")") + pattern +
                    "\"}}")
@@ -236,24 +217,6 @@ TEST_F(ConfigTest, AllAllowedAds1115Values) {
   EXPECT_EQ(load(R"({"camera":{"jpeg_quality":0}})").camera.jpeg_quality, 0);
   EXPECT_EQ(load(R"({"camera":{"jpeg_quality":100}})").camera.jpeg_quality,
             100);
-}
-
-TEST_F(ConfigTest, Icm20948BusFallsBackToAds1115Bus) {
-  EXPECT_EQ(load("{}").icm20948.i2c_bus, 1);
-  EXPECT_EQ(load(R"({"i2c_bus": 5})").icm20948.i2c_bus, 5);
-  EXPECT_EQ(load(R"({"ads1115": {"i2c_bus": 6}})").icm20948.i2c_bus, 6);
-  // The ADS1115 section wins over the legacy key, and the ICM follows it.
-  EXPECT_EQ(load(R"({"i2c_bus": 5, "ads1115": {"i2c_bus": 6}})")
-                .icm20948.i2c_bus,
-            6);
-}
-
-TEST_F(ConfigTest, Icm20948ExplicitBusWins) {
-  const Config c =
-      load(R"({"i2c_bus": 5, "ads1115": {"i2c_bus": 6},
-               "icm20948": {"i2c_bus": 2}})");
-  EXPECT_EQ(c.icm20948.i2c_bus, 2);
-  EXPECT_EQ(c.ads1115.i2c_bus, 6);
 }
 
 TEST_F(ConfigTest, RejectsWrongTypes) {
@@ -270,21 +233,10 @@ TEST_F(ConfigTest, RejectsWrongTypes) {
            R"({"mid360": {"mode": 1}})",
            R"({"mid360": {"scan_pattern": true}})",
            R"({"mid360": {"config": 5}})",
-           R"({"ads1115": {"i2c_bus": "1"}})",
-           R"({"ads1115": {"gain": "6.144"}})",
-           R"({"ads1115": {"data_rate": "8"}})",
-           R"({"ads1115": {"data_rate": 8.5}})",
-           R"({"ads1115": {"channel": "0"}})",
-           R"({"ads1115": {"external_gain": "2"}})",
            R"({"sim": {"lidar": 1}})",
            R"({"sim": {"imu": "true"}})",
            R"({"sim": {"camera": null}})",
-           R"({"sim": {"adc": 0}})",
            R"({"sim": []})",
-           R"({"use_sensors": {"lidar": "no"}})",
-           R"({"i2c_bus": "1"})",
-           R"({"lidar_device": 4})",
-           R"({"camera_pipeline": 4})",
        }) {
     EXPECT_THROW(load(json), std::runtime_error) << json;
   }
@@ -292,15 +244,6 @@ TEST_F(ConfigTest, RejectsWrongTypes) {
 
 TEST_F(ConfigTest, RejectsOutOfRangeAndUnknownValues) {
   for (const char *json : {
-           R"({"ads1115": {"gain": 5.0}})",
-           R"({"ads1115": {"gain": 0}})",
-           R"({"ads1115": {"gain": -6.144}})",
-           R"({"ads1115": {"data_rate": 100}})",
-           R"({"ads1115": {"data_rate": 0}})",
-           R"({"ads1115": {"channel": 4}})",
-           R"({"ads1115": {"channel": -1}})",
-           R"({"ads1115": {"external_gain": 0}})",
-           R"({"ads1115": {"external_gain": -1.5}})",
            R"({"camera": {"jpeg_quality": 101}})",
            R"({"camera": {"jpeg_quality": -1}})",
            R"({"camera": {"encoding": "png"}})",
@@ -315,10 +258,10 @@ TEST_F(ConfigTest, RejectsOutOfRangeAndUnknownValues) {
 
 TEST_F(ConfigTest, ErrorMessagesNameTheKey) {
   try {
-    load(R"({"ads1115": {"gain": 5.0}})");
+    load(R"({"mid360": {"mode": "turbo"}})");
     FAIL();
   } catch (const std::runtime_error &e) {
-    EXPECT_NE(std::string(e.what()).find("ads1115.gain"), std::string::npos)
+    EXPECT_NE(std::string(e.what()).find("mid360.mode"), std::string::npos)
         << e.what();
   }
   try {
@@ -378,12 +321,11 @@ TEST(ConfigShipped, TemplatesHaveRecordingDisabled) {
 TEST(ConfigShipped, SimConfigSelectsOnlySimulators) {
   const Config c =
       Config::fromFile(fs::path(MSENSOR_SOURCE_DIR) / "config/sim_config.json");
-  EXPECT_TRUE(c.sim.lidar && c.sim.imu && c.sim.camera && c.sim.adc);
+  EXPECT_TRUE(c.sim.lidar && c.sim.imu && c.sim.camera);
   EXPECT_FALSE(c.rplidar.enable);
   EXPECT_FALSE(c.camera.enable);
   EXPECT_FALSE(c.mid360.enable);
   EXPECT_FALSE(c.icm20948.enable);
-  EXPECT_FALSE(c.ads1115.enable);
 }
 
 } // namespace

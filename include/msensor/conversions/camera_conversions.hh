@@ -16,9 +16,3 @@ void toProtobuf(const CameraFrame &frame, sensors::CameraStreamReply &reply,
                 int quality = 85);
 
 } // namespace msensor
-
-#ifndef MSENSOR_NO_LEGACY_NAMES
-// Legacy global name, for downstream code. Define MSENSOR_NO_LEGACY_NAMES to
-// drop it.
-using msensor::toProtobuf;
-#endif

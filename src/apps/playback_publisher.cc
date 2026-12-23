@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
   }
 
   msensor::SensorsServer server(
-      {.adc = nullptr, .camera = camera, .imu = driver, .lidar = driver},
+      {.camera = camera, .imu = driver, .lidar = driver},
       {.listen_address = "0.0.0.0:" + std::to_string(port)});
   server.start();
 

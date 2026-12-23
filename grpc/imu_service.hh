@@ -37,9 +37,3 @@ private:
 };
 
 } // namespace msensor
-
-#ifndef MSENSOR_NO_LEGACY_NAMES
-// Legacy global names, for downstream code. Define MSENSOR_NO_LEGACY_NAMES to
-// drop them.
-using msensor::ImuServiceImpl;
-#endif

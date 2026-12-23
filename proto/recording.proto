@@ -15,7 +15,3 @@ message RecordingEntry {
      CameraStreamReply camera = 3;
     }    
 }
-
-message saveFileRequest {
-    optional string filename = 1;
-}

@@ -7,7 +7,6 @@
 #include <memory>
 #include <string>
 
-#include "adc_service.hh"
 #include "camera_service.hh"
 #include "imu_service.hh"
 #include "lidar_service.hh"
@@ -41,13 +40,6 @@ public:
   /// bus is treated as an empty one. Same exceptions as above.
   SensorsServer(ServerOptions options, std::shared_ptr<SensorBus> bus);
 
-  /// Legacy positional form; equivalent to the constructor above.
-  SensorsServer(std::shared_ptr<IAdc> adc = nullptr,
-                std::shared_ptr<ICamera> camera = nullptr,
-                std::shared_ptr<IImu> imu = nullptr,
-                std::shared_ptr<ILidar> lidar = nullptr,
-                std::string listen_address = "0.0.0.0:50051");
-
   /// Build the server and start listening. Throws std::runtime_error if the
   /// server cannot be started (e.g. the address cannot be bound).
   void start();
@@ -61,15 +53,8 @@ private:
   LidarServiceImpl lidar_service_;
   ImuServiceImpl imu_service_;
   CameraServiceImpl camera_service_;
-  AdcServiceImpl adc_service_;
   std::string listen_address_;
   std::unique_ptr<grpc::Server> server_;
 };
 
 } // namespace msensor
-
-#ifndef MSENSOR_NO_LEGACY_NAMES
-// Legacy global name, for downstream code. Define MSENSOR_NO_LEGACY_NAMES to
-// drop it.
-using msensor::SensorsServer;
-#endif

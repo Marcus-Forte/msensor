@@ -1,13 +1,5 @@
 find_package(GTest REQUIRED)
 
-# Compiles with the legacy global names enabled, so it must be added before
-# MSENSOR_NO_LEGACY_NAMES is set for this directory below.
-add_subdirectory(legacy)
-
-# msensor's own tests and benchmark are built without the legacy global names
-# (see MSENSOR_NO_LEGACY_NAMES in AGENTS.md). Directory scope only.
-add_compile_definitions(MSENSOR_NO_LEGACY_NAMES)
-
 add_executable(test_recorder src/test_recorder.cc)
 target_include_directories(test_recorder PRIVATE mocks)
 target_link_libraries(test_recorder msensor::scan_recorder msensor::file gtest_main gtest gmock)
@@ -43,7 +35,7 @@ target_link_libraries(test_recording_driver msensor::recording_camera msensor::s
 gtest_discover_tests(test_recording_driver)
 
 add_executable(test_sim_drivers src/test_sim_drivers.cc)
-target_link_libraries(test_sim_drivers msensor::sim_camera msensor::sim_lidar msensor::sim_adc gtest_main gtest)
+target_link_libraries(test_sim_drivers msensor::sim_camera msensor::sim_lidar gtest_main gtest)
 gtest_discover_tests(test_sim_drivers)
 
 add_executable(test_sampling_thread src/test_sampling_thread.cc)
@@ -70,9 +62,6 @@ gtest_discover_tests(test_sensor_factory)
 add_executable(test_log src/test_log.cc)
 target_link_libraries(test_log msensor::interface gtest_main gtest)
 gtest_discover_tests(test_log)
-
-add_executable(draft draft.cc)
-target_link_libraries(draft msensor::scan_recorder)
 
 # Benchmark of the conversion, playback, recording and gRPC paths; not a test.
 # Run: bench_msensor [--passes N] [recording.pbscan ...]

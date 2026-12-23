@@ -20,18 +20,7 @@ SensorsServer::SensorsServer(ServerOptions options,
       imu_service_(bus_, options.max_clients_per_stream),
       camera_service_(bus_, options.camera_jpeg_quality,
                       options.max_clients_per_stream),
-      adc_service_(bus_->sensors().adc),
       listen_address_(std::move(options.listen_address)) {}
-
-// Legacy form: forwards to the constructor above.
-SensorsServer::SensorsServer(std::shared_ptr<IAdc> adc,
-                             std::shared_ptr<ICamera> camera,
-                             std::shared_ptr<IImu> imu,
-                             std::shared_ptr<ILidar> lidar,
-                             std::string listen_address)
-    : SensorsServer(Sensors{std::move(adc), std::move(camera), std::move(imu),
-                            std::move(lidar)},
-                    ServerOptions{.listen_address = std::move(listen_address)}) {}
 
 void SensorsServer::start() {
 
@@ -41,7 +30,6 @@ void SensorsServer::start() {
   builder.RegisterService(&lidar_service_);
   builder.RegisterService(&imu_service_);
   builder.RegisterService(&camera_service_);
-  builder.RegisterService(&adc_service_);
 
   server_ = builder.BuildAndStart();
   if (!server_) {

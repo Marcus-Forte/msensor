@@ -7,12 +7,6 @@
 
 namespace msensor {
 
-struct Point3 {
-  float x = 0.0F;
-  float y = 0.0F;
-  float z = 0.0F;
-};
-
 struct Point3I {
   float x = 0.0F;
   float y = 0.0F;
@@ -20,18 +14,7 @@ struct Point3I {
   float intensity = 0.0F;
 };
 
-using PointCloud3 = std::vector<Point3>;
 using PointCloud3I = std::vector<Point3I>;
-
-/**
- * @brief 3D Pointcloud scan
- *
- */
-struct Scan3D {
-  Scan3D() : header(Header{0, 0}) {}
-  Header header;
-  PointCloud3 points;
-};
 
 /**
  * @brief 3D Pointcloud with Intensity.

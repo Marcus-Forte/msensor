@@ -28,10 +28,3 @@ IMUData fromProtobuf(const sensors::IMUData &msg);
 void toProtobuf(const IMUData &imu_data, sensors::IMUData &grpc_data);
 
 } // namespace msensor
-
-#ifndef MSENSOR_NO_LEGACY_NAMES
-// Legacy global names, for downstream code. Define MSENSOR_NO_LEGACY_NAMES to
-// drop them.
-using msensor::fromProtobuf;
-using msensor::toProtobuf;
-#endif

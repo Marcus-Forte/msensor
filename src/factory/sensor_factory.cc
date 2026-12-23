@@ -6,8 +6,6 @@
 #include <stdexcept>
 #include <string>
 
-#include "msensor/adc/ADS1115.hh"
-#include "msensor/adc/sim_adc.hh"
 #include "msensor/camera/opencv_camera.hh"
 #include "msensor/camera/sim_camera.hh"
 #include "msensor/imu/icm-20948.h"
@@ -19,35 +17,6 @@
 #include "msensor/log/log.hh"
 
 namespace msensor {
-namespace {
-
-constexpr uint8_t DefaultADSAddress = 0x48;
-
-ADS1115::Gain toAdsGain(double volts) {
-  // Config has already restricted the value to the six full-scale ranges.
-  if (volts > 5.0) return ADS1115::Gain::PLUS_MINUS_6_144;
-  if (volts > 3.0) return ADS1115::Gain::PLUS_MINUS_4_096;
-  if (volts > 1.5) return ADS1115::Gain::PLUS_MINUS_2_048;
-  if (volts > 0.75) return ADS1115::Gain::PLUS_MINUS_1_024;
-  if (volts > 0.384) return ADS1115::Gain::PLUS_MINUS_0_512;
-  return ADS1115::Gain::PLUS_MINUS_0_256;
-}
-
-ADS1115::DataRate toAdsDataRate(int sps) {
-  switch (sps) {
-  case 16: return ADS1115::DataRate::SPS_16;
-  case 32: return ADS1115::DataRate::SPS_32;
-  case 64: return ADS1115::DataRate::SPS_64;
-  case 128: return ADS1115::DataRate::SPS_128;
-  case 250: return ADS1115::DataRate::SPS_250;
-  case 475: return ADS1115::DataRate::SPS_475;
-  case 860: return ADS1115::DataRate::SPS_860;
-  default: return ADS1115::DataRate::SPS_8;
-  }
-}
-
-} // namespace
-
 Sensors makeSensors(const Config &config) {
   Sensors sensors;
 
@@ -117,21 +86,6 @@ Sensors makeSensors(const Config &config) {
     auto sim = std::make_shared<SimLidar>(false);
     sim->startSampling();
     sensors.lidar = sim;
-  }
-
-  if (config.sim.adc) {
-    if (config.ads1115.enable) {
-      log::warn("sim.adc overrides the enabled ads1115.");
-    }
-    sensors.adc = std::make_shared<SimAdc>();
-  } else if (config.ads1115.enable) {
-    auto ads1115 =
-        std::make_shared<ADS1115>(config.ads1115.i2c_bus, DefaultADSAddress);
-    ads1115->init(toAdsGain(config.ads1115.gain),
-                  toAdsDataRate(config.ads1115.data_rate),
-                  static_cast<ADS1115::Channel>(config.ads1115.channel),
-                  config.ads1115.external_gain);
-    sensors.adc = ads1115;
   }
 
   if (config.sim.imu) {

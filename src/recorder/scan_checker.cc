@@ -1,12 +1,12 @@
 #include "msensor/recorder/scan_player.hh"
 #include "recording.pb.h"
 #include <filesystem>
+#include <format>
 #include <getopt.h>
 #include <iostream>
 
 static void printUsage() {
-  std::cerr << "Usage: scan_parser [-f file] [-t sim time] [-p publish]"
-            << std::endl;
+  std::cerr << "Usage: scan_checker -f <recording.pbscan>" << std::endl;
 }
 
 int main(int argc, char **argv) {
@@ -14,21 +14,10 @@ int main(int argc, char **argv) {
     printUsage();
     exit(0);
   }
-  bool simulate_time = false;
-  bool publish_scan = false;
   std::string file;
   int opt;
-  while ((opt = getopt(argc, argv, "tpf:")) != -1) {
+  while ((opt = getopt(argc, argv, "f:")) != -1) {
     switch (opt) {
-    case 't':
-      std::cout << "Sim time" << std::endl;
-      simulate_time = true;
-      break;
-
-    case 'p':
-      std::cout << "Publish (TODO)" << std::endl;
-      publish_scan = true;
-      break;
     case 'f':
       file = optarg;
       break;

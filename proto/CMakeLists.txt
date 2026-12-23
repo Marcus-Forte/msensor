@@ -7,7 +7,6 @@ generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/header.proto)
 generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/lidar.proto)
 generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/imu.proto)
 generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/camera.proto)
-generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/adc.proto)
 generate_proto(${CMAKE_CURRENT_SOURCE_DIR}/recording.proto)
 
 # --- Header ---
@@ -49,17 +48,6 @@ add_library(msensor::camera_grpc ALIAS msensor_camera_grpc)
 target_include_directories(msensor_camera_grpc PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(msensor_camera_grpc msensor::header_proto ${_GRPC_GRPCPP} msensor::camera_proto)
 
-# --- ADC ---
-add_library(msensor_adc_proto ${CMAKE_CURRENT_BINARY_DIR}/adc.pb.cc)
-add_library(msensor::adc_proto ALIAS msensor_adc_proto)
-target_include_directories(msensor_adc_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(msensor_adc_proto msensor::header_proto ${_PROTOBUF_LIBPROTOBUF})
-
-add_library(msensor_adc_grpc ${CMAKE_CURRENT_BINARY_DIR}/adc.grpc.pb.cc)
-add_library(msensor::adc_grpc ALIAS msensor_adc_grpc)
-target_include_directories(msensor_adc_grpc PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(msensor_adc_grpc msensor::header_proto ${_GRPC_GRPCPP} msensor::adc_proto)
-
 # --- Recording (depends on lidar + imu + camera messages) ---
 add_library(msensor_recording_proto ${CMAKE_CURRENT_BINARY_DIR}/recording.pb.cc)
 add_library(msensor::recording_proto ALIAS msensor_recording_proto)
@@ -69,8 +57,8 @@ target_link_libraries(msensor_recording_proto ${_PROTOBUF_LIBPROTOBUF} msensor::
 # Convenience targets that aggregate all proto/grpc libs
 add_library(msensor_sensors_proto INTERFACE)
 add_library(msensor::sensors_proto ALIAS msensor_sensors_proto)
-target_link_libraries(msensor_sensors_proto INTERFACE msensor::lidar_proto msensor::imu_proto msensor::camera_proto msensor::adc_proto msensor::recording_proto)
+target_link_libraries(msensor_sensors_proto INTERFACE msensor::lidar_proto msensor::imu_proto msensor::camera_proto msensor::recording_proto)
 
 add_library(msensor_sensors_grpc INTERFACE)
 add_library(msensor::sensors_grpc ALIAS msensor_sensors_grpc)
-target_link_libraries(msensor_sensors_grpc INTERFACE msensor::lidar_grpc msensor::imu_grpc msensor::camera_grpc msensor::adc_grpc)
+target_link_libraries(msensor_sensors_grpc INTERFACE msensor::lidar_grpc msensor::imu_grpc msensor::camera_grpc)

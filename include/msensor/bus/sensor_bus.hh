@@ -12,8 +12,7 @@ namespace msensor {
  * @brief The topics of a set of sensors.
  *
  * Built from a `Sensors` struct: one topic per available streaming sensor
- * (LiDAR scans, IMU samples, camera frames; the ADC is pull-based and has
- * none). It keeps the drivers alive and, lazily, becomes each driver's single
+ * (LiDAR scans, IMU samples, camera frames). It keeps the drivers alive and, lazily, becomes each driver's single
  * callback consumer while the topic has subscribers. Share one bus between the
  * gRPC server and any other consumer with a `std::shared_ptr<SensorBus>`.
  *
@@ -53,7 +52,7 @@ public:
   Topic<IMUData> *imu() const noexcept { return imu_.get(); }
   Topic<CameraFrame> *camera() const noexcept { return camera_.get(); }
 
-  /// The sensors the bus was built from (the ADC is not on the bus).
+  /// The sensors the bus was built from.
   const Sensors &sensors() const noexcept { return sensors_; }
 
 private:
