@@ -46,6 +46,10 @@ add_executable(test_rp_lidar src/test_rp_lidar.cc)
 target_link_libraries(test_rp_lidar msensor::rp_lidar gtest_main gtest)
 gtest_discover_tests(test_rp_lidar)
 
+add_executable(test_mid360 src/test_mid360.cc)
+target_link_libraries(test_mid360 msensor::mid360_factory gtest_main gtest)
+gtest_discover_tests(test_mid360)
+
 add_executable(test_shutdown_signal src/test_shutdown_signal.cc)
 target_link_libraries(test_shutdown_signal msensor::server gtest_main gtest)
 gtest_discover_tests(test_shutdown_signal)

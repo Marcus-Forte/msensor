@@ -1,22 +1,21 @@
 #include "msensor/factory/sensor_factory.hh"
 
-#include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <stdexcept>
 #include <string>
 
 #include "msensor/camera/opencv_camera.hh"
 #include "msensor/camera/sim_camera.hh"
+#include "msensor/factory/mid360_factory.hh"
 #include "msensor/imu/icm-20948.h"
 #include "msensor/imu/icm-20948_defs.h"
 #include "msensor/imu/sim_imu.hh"
-#include "msensor/lidar/mid360.hh"
 #include "msensor/lidar/rp_lidar.hh"
 #include "msensor/lidar/sim_lidar.hh"
 #include "msensor/log/log.hh"
 
 namespace msensor {
+
 Sensors makeSensors(const Config &config) {
   Sensors sensors;
 
@@ -30,32 +29,7 @@ Sensors makeSensors(const Config &config) {
   }
 
   if (use_mid360) {
-    log::info("Mid360 accumulation samples: {}",
-              config.mid360.accumulate_scan_count);
-    if (config.mid360.config.empty()) {
-      throw std::runtime_error(
-          "mid360 is enabled but no config path was provided.");
-    }
-    if (!std::filesystem::exists(config.mid360.config)) {
-      throw std::runtime_error("mid360 config file: " + config.mid360.config +
-                               " does not exist.");
-    }
-    auto mid360 = std::make_shared<Mid360>(std::string(config.mid360.config),
-                                           config.mid360.accumulate_scan_count);
-    mid360->init();
-    if (config.mid360.mode == "power_save") {
-      mid360->setMode(Mid360::Mode::PowerSave);
-    } else {
-      mid360->setMode(Mid360::Mode::Normal);
-      if (config.mid360.scan_pattern == "repetitive") {
-        mid360->setScanPattern(Mid360::ScanPattern::Repetitive);
-      } else if (config.mid360.scan_pattern == "low_frame_rate") {
-        mid360->setScanPattern(Mid360::ScanPattern::LowFrameRate);
-      } else {
-        mid360->setScanPattern(Mid360::ScanPattern::NonRepetitive);
-      }
-    }
-    mid360->startSampling();
+    const auto mid360 = makeMid360(config.mid360);
     if (!config.sim.lidar) {
       sensors.lidar = mid360;
     }

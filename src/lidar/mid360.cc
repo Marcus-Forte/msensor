@@ -1,15 +1,21 @@
 #include "msensor/lidar/mid360.hh"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstring>
+#include <format>
 #include <future>
-#include <livox_lidar_def.h>
-
+#include <map>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include "livox_lidar_api.h"
+#include "livox_lidar_def.h"
 #include "msensor/interface/ILidar.hh"
 #include "msensor/log/log.hh"
 
@@ -40,6 +46,84 @@ void convertEthPacketInto(const LivoxLidarEthernetPacket *eth_packet,
     dest[offset + i].y = static_cast<float>(data_[i].y) * kMillimetersToMeters;
     dest[offset + i].z = static_cast<float>(data_[i].z) * kMillimetersToMeters;
     dest[offset + i].intensity = data_[i].reflectivity;
+  }
+}
+
+constexpr auto kControlTimeout = std::chrono::milliseconds(1000);
+
+/// The control commands someone waits for, by ticket, with the status of the
+/// first reply.
+struct PendingControls {
+  std::mutex mutex;
+  std::condition_variable replied;
+  std::uintptr_t last_ticket = 0;
+  std::map<std::uintptr_t, std::optional<livox_status>> by_ticket;
+};
+
+/// Never destroyed: the SDK's threads may outlive static objects.
+PendingControls &pendingControls() {
+  static auto *instance = new PendingControls;
+  return *instance;
+}
+
+void onControlReply(livox_status status, uint32_t handle,
+                    LivoxLidarAsyncControlResponse *response,
+                    void *client_data) {
+  if (status == kLivoxLidarStatusSuccess && response != nullptr) {
+    log::debug("Mid360 {}: control reply, ret_code {}, error_key {}", handle,
+               response->ret_code, response->error_key);
+    if (response->ret_code != 0) {
+      log::warn("Mid360 refused a control command: ret_code {}, error_key {}",
+                response->ret_code, response->error_key);
+    }
+  }
+  auto &pending = pendingControls();
+  std::lock_guard lock(pending.mutex);
+  const auto it =
+      pending.by_ticket.find(reinterpret_cast<std::uintptr_t>(client_data));
+  if (it != pending.by_ticket.end() && !it->second) {
+    it->second = status;
+    pending.replied.notify_all();
+  }
+}
+
+/// Sends a control command with `send(callback, client_data)` and waits for its
+/// reply. Throws std::runtime_error if it is not sent or not answered in time.
+///
+/// The SDK may call back in time, after this gave up waiting, twice (a failed
+/// send, then the timeout of the same command), not at all, or even after
+/// LivoxLidarSdkUninit(), which keeps the pending commands. So it gets a ticket
+/// instead of a pointer, and a ticket nobody waits for is ignored.
+template <typename Send> void control(const char *action, Send send) {
+  auto &pending = pendingControls();
+  std::unique_lock lock(pending.mutex);
+  const std::uintptr_t ticket = ++pending.last_ticket;
+  pending.by_ticket[ticket] = std::nullopt;
+
+  lock.unlock(); // the callback may run inside send()
+  const livox_status sent =
+      send(&onControlReply, reinterpret_cast<void *>(ticket));
+  lock.lock();
+
+  if (sent == kLivoxLidarStatusSuccess) {
+    pending.replied.wait_for(lock, kControlTimeout, [&] {
+      return pending.by_ticket.at(ticket).has_value();
+    });
+  }
+  const auto reply = pending.by_ticket.at(ticket);
+  pending.by_ticket.erase(ticket);
+  lock.unlock();
+
+  const livox_status status =
+      sent != kLivoxLidarStatusSuccess
+          ? sent
+          : reply.value_or(static_cast<livox_status>(kLivoxLidarStatusTimeout));
+  if (status != kLivoxLidarStatusSuccess) {
+    throw std::runtime_error(std::format("Unable to {}: {} (status {}).", action,
+                                         status == kLivoxLidarStatusTimeout
+                                             ? "no reply from the Mid360"
+                                             : "the command was not sent",
+                                         status));
   }
 }
 } // namespace
@@ -87,30 +171,15 @@ void Mid360::setImuCallback(ImuCallback callback) {
 
 void Mid360::setMode(Mode mode) {
   // Wake up is actually idle...
-  const LivoxLidarWorkMode _mode = mode == Mode::Normal
-                                       ? LivoxLidarWorkMode::kLivoxLidarNormal
-                                       : LivoxLidarWorkMode::kLivoxLidarWakeUp;
-
-  std::promise<void> promise_complete;
-  const auto future = promise_complete.get_future();
-
-  SetLivoxLidarWorkMode(
-      connection_handle_, _mode,
-      [](livox_status status, uint32_t handle,
-         LivoxLidarAsyncControlResponse *response, void *client_data) {
-        log::debug("WorkModeCallback, status:{}, handle:{}, ret_code:{}, "
-                   "error_key:{}",
-                   status, handle, response->ret_code, response->error_key);
-        auto *promise = static_cast<std::promise<void> *>(client_data);
-        promise->set_value();
-      },
-      &promise_complete);
-
-  if (future.wait_for(std::chrono::milliseconds(1000)) ==
-      std::future_status::timeout) {
-    throw std::runtime_error("Unable to set mode!");
-  }
-};
+  const LivoxLidarWorkMode work_mode = mode == Mode::Normal
+                                           ? kLivoxLidarNormal
+                                           : kLivoxLidarWakeUp;
+  control("set the Mid360 mode",
+          [&](LivoxLidarAsyncControlCallback callback, void *client_data) {
+            return SetLivoxLidarWorkMode(connection_handle_, work_mode,
+                                         callback, client_data);
+          });
+}
 
 void Mid360::setScanPattern(ScanPattern pattern) const {
   LivoxLidarScanPattern scan_pattern;
@@ -121,26 +190,11 @@ void Mid360::setScanPattern(ScanPattern pattern) const {
   } else {
     scan_pattern = kLivoxLidarScanPatternRepetiveLowFrameRate;
   }
-
-  std::promise<void> promise_complete;
-  const auto future = promise_complete.get_future();
-
-  SetLivoxLidarScanPattern(
-      connection_handle_, scan_pattern,
-      [](livox_status status, uint32_t handle,
-         LivoxLidarAsyncControlResponse *response, void *client_data) {
-        log::debug("SetLivoxLidarScanPattern, status:{}, handle:{}, ret_code:{}, "
-                   "error_key:{}",
-                   status, handle, response->ret_code, response->error_key);
-        auto *promise = static_cast<std::promise<void> *>(client_data);
-        promise->set_value();
-      },
-      &promise_complete);
-
-  if (future.wait_for(std::chrono::milliseconds(1000)) ==
-      std::future_status::timeout) {
-    throw std::runtime_error("Unable to set scan pattern!");
-  }
+  control("set the Mid360 scan pattern",
+          [&](LivoxLidarAsyncControlCallback callback, void *client_data) {
+            return SetLivoxLidarScanPattern(connection_handle_, scan_pattern,
+                                            callback, client_data);
+          });
 }
 
 void Mid360::init() {

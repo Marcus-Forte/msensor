@@ -57,10 +57,11 @@ public:
   /// Stop sampling operations.
   void stopSampling() override;
 
-  /// Switch power/normal operating mode.
+  /// Switch power/normal operating mode. Throws std::runtime_error if the
+  /// device does not reply within a second.
   void setMode(Mode mode);
 
-  /// Configure point emission pattern.
+  /// Configure point emission pattern. Throws like setMode().
   void setScanPattern(ScanPattern pattern) const;
 
 private:
