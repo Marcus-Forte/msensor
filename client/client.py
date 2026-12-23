@@ -20,6 +20,8 @@ from proto_gen import camera_pb2, camera_pb2_grpc
 
 
 DEFAULT_SERVER_ADDR = "localhost:50051"
+LIDAR_QUEUE_SIZE = 5
+"""Scans the server keeps while the client is behind (its default is 1); beyond that it drops the oldest."""
 
 
 def to_viser_lidar(scan: lidar_pb2.PointCloud3) -> tuple[np.ndarray, np.ndarray]:
@@ -163,7 +165,7 @@ def stream_lidar(
     server: viser.ViserServer,
     stop_event: threading.Event,
 ):
-    request = lidar_pb2.LidarStreamRequest()
+    request = lidar_pb2.LidarStreamRequest(max_queued_samples=LIDAR_QUEUE_SIZE)
     last_timestamp = 0
 
     cloud = server.scene.add_point_cloud(
