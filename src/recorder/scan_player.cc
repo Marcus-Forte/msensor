@@ -12,6 +12,18 @@
 
 namespace msensor {
 
+namespace {
+/// RecordingEntry is only a oneof, so a serialized entry starts with the tag of
+/// its member: (field number << 3) | 2 (length-delimited), one byte for field
+/// numbers below 16. EntryCase values are the field numbers.
+bool isKind(const char *data, std::size_t size,
+            sensors::RecordingEntry::EntryCase kind) {
+  const auto tag =
+      static_cast<unsigned char>((static_cast<int>(kind) << 3) | 2);
+  return size > 0 && static_cast<unsigned char>(*data) == tag;
+}
+} // namespace
+
 ScanPlayer::ScanPlayer(const std::filesystem::path &file) {
   const int fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd == -1) {
@@ -72,28 +84,64 @@ bool ScanPlayer::next() {
   return true;
 }
 
-void ScanPlayer::reset() { offset_ = 0; }
+void ScanPlayer::reset() {
+  offset_ = 0;
+  ahead_valid_ = false;
+}
+
+bool ScanPlayer::entryAt(std::size_t offset, const char *&data,
+                         std::size_t &size) const {
+  std::uint64_t stored = 0;
+  if (num_bytes_ - offset < sizeof(stored)) {
+    return false;
+  }
+  std::memcpy(&stored, memory_map_ + offset, sizeof(stored));
+  offset += sizeof(stored);
+  if (stored > num_bytes_ - offset) {
+    return false;
+  }
+  data = memory_map_ + offset;
+  size = static_cast<std::size_t>(stored);
+  return true;
+}
 
 bool ScanPlayer::contains(sensors::RecordingEntry::EntryCase kind) const {
-  // RecordingEntry is only a oneof, so a serialized entry starts with the tag
-  // of its member: (field number << 3) | 2 (length-delimited), one byte for
-  // field numbers below 16. EntryCase values are the field numbers.
-  const auto tag =
-      static_cast<unsigned char>((static_cast<int>(kind) << 3) | 2);
-  std::size_t offset = 0;
-  std::uint64_t size = 0;
-  while (num_bytes_ - offset >= sizeof(size)) {
-    std::memcpy(&size, memory_map_ + offset, sizeof(size));
-    offset += sizeof(size);
-    if (size > num_bytes_ - offset) {
-      break;
-    }
-    if (size > 0 && static_cast<unsigned char>(memory_map_[offset]) == tag) {
+  const char *data = nullptr;
+  std::size_t size = 0;
+  for (std::size_t offset = 0; entryAt(offset, data, size);
+       offset += sizeof(std::uint64_t) + size) {
+    if (isKind(data, size, kind)) {
       return true;
     }
-    offset += size;
   }
   return false;
+}
+
+std::optional<std::uint64_t> ScanPlayer::nextSensorStamp() {
+  if (ahead_valid_ && offset_ <= ahead_offset_) {
+    return ahead_stamp_;
+  }
+  ahead_valid_ = true;
+  ahead_offset_ = num_bytes_;
+  ahead_stamp_.reset();
+
+  const char *data = nullptr;
+  std::size_t size = 0;
+  for (std::size_t offset = offset_; entryAt(offset, data, size);
+       offset += sizeof(std::uint64_t) + size) {
+    const bool scan = isKind(data, size, sensors::RecordingEntry::kScan);
+    if (!scan && !isKind(data, size, sensors::RecordingEntry::kImu)) {
+      continue;
+    }
+    if (size <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+        ahead_entry_.ParseFromArray(data, static_cast<int>(size))) {
+      ahead_offset_ = offset;
+      ahead_stamp_ = scan ? ahead_entry_.scan().header().timestamp()
+                          : ahead_entry_.imu().header().timestamp();
+    }
+    break;
+  }
+  return ahead_stamp_;
 }
 
 const sensors::RecordingEntry &ScanPlayer::getLastEntry() const {

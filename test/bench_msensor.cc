@@ -342,14 +342,18 @@ PassResult imusFromProto(const std::vector<sensors::IMUData> &msgs) {
 struct RecordingFile {
   std::string name;
   std::filesystem::path path;
-  size_t entries = 0;
+  size_t entries = 0; // scans and IMU samples; camera frames are not counted
 };
 
 RecordingFile countEntries(const std::filesystem::path &path) {
   RecordingFile file{path.stem().string(), path, 0};
   msensor::ScanPlayer player(path);
   while (player.next()) {
-    ++file.entries;
+    // What playbackUnpaced() waits for: it consumes no camera frames.
+    const auto &entry = player.getLastEntry();
+    if (entry.has_scan() || entry.has_imu()) {
+      ++file.entries;
+    }
   }
   return file;
 }

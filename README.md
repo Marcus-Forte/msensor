@@ -108,7 +108,7 @@ Via docker use `docker run --rm -v ./:/app mdnf1992/msensor remote_recorder -a <
 
 Each entry of a `.pbscan` file is a native-endian `uint64` byte count followed by a serialized `sensors::RecordingEntry` (`proto/recording.proto`). An entry is a scan, an IMU sample or a camera frame (the `CameraStreamReply` as streamed, normally MJPEG, about 12 MB per minute for 640x480 at 10 Hz in a plain scene; much more for larger or busier images). Readers skip kinds they do not know. `scan_checker -f <file>` counts the entries; `playback_publisher -f <file>` serves them again over gRPC, including recorded frames through `CameraService` with their bytes and stamps unchanged (without frames it answers UNAVAILABLE).
 
-Camera stamps come from the sensor host's clock, which need not be the LiDAR's (a Mid360 stamps with its own). Playback is paced by the LiDAR and IMU stamps and waits for a frame's stamp only when it is at most 1 s ahead; otherwise the frame is sent in file order.
+Camera stamps come from the sensor host's clock, which need not be the LiDAR's (a Mid360 stamps with its own). Playback is therefore paced by the LiDAR and IMU stamps; a frame keeps its distance from the frame before it but always stays between the scans and IMU samples around it in the file, so it never delays them. Frames recorded before the first scan or IMU sample, or without any, are paced by their own stamps.
 
 ## Benchmark
 

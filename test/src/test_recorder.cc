@@ -487,3 +487,50 @@ TEST(CameraRecording, AnEntryOfAnUnknownKindIsReadAsEmptyAndSkippable) {
   EXPECT_FALSE(damaged.contains(sensors::RecordingEntry::kCamera));
   std::filesystem::remove(path);
 }
+
+TEST(CameraRecording, NextSensorStampLooksPastFramesWithoutMovingThePlayer) {
+  ScratchDir dir;
+  const auto path = dir / "ahead.pbscan";
+  const auto frame = [](uint64_t stamp) {
+    sensors::CameraStreamReply out;
+    out.mutable_header()->set_timestamp(stamp);
+    return out;
+  };
+  auto scan = makeScan(1, 5);
+  scan.header.timestamp = 20;
+  auto imu = makeImu(1);
+  imu.header.timestamp = 40;
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.start(path.string());
+    recorder.record(frame(10));
+    recorder.record(frame(11));
+    recorder.record(scan);
+    recorder.record(imu);
+    recorder.record(frame(50));
+  }
+  ScanPlayer player(path);
+  EXPECT_EQ(player.nextSensorStamp(), 20U);
+  for (int round = 0; round < 2; ++round) {
+    for (const uint64_t stamp : {10U, 11U}) {
+      ASSERT_TRUE(player.next());
+      EXPECT_EQ(player.nextSensorStamp(), 20U);
+      EXPECT_EQ(player.getLastEntry().camera().header().timestamp(), stamp);
+    }
+    ASSERT_TRUE(player.next());
+    EXPECT_TRUE(player.getLastEntry().has_scan());
+    EXPECT_EQ(player.nextSensorStamp(), 40U);
+    ASSERT_TRUE(player.next());
+    EXPECT_TRUE(player.getLastEntry().has_imu());
+    EXPECT_FALSE(player.nextSensorStamp().has_value());
+    ASSERT_TRUE(player.next());
+    EXPECT_FALSE(player.nextSensorStamp().has_value());
+    EXPECT_FALSE(player.next());
+    player.reset(); // the second round starts over
+  }
+
+  // A file cut inside the scan: nothing to look ahead to, and no error yet.
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) / 3);
+  ScanPlayer damaged(path);
+  EXPECT_FALSE(damaged.nextSensorStamp().has_value());
+}

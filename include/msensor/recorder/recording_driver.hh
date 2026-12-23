@@ -24,11 +24,15 @@ namespace msensor {
  *   - speed == 1.0: real time,
  *   - speed > 1.0 : faster than real time,
  *   - speed == 0.0: as fast as the recording can be read (no pacing).
- * The pacing clock is that of the LiDAR and IMU stamps. A camera frame waits
- * for its own stamp only while that is at most 1 s ahead of the last LiDAR/IMU
- * entry: on a sensor host the camera is stamped by the host clock, which need
- * not be the LiDAR's. Otherwise it is emitted at once, in file order (the order
- * of arrival). A recording of camera frames only is paced by their stamps.
+ * The pacing clock is that of the LiDAR and IMU stamps. The camera may be on
+ * another clock (a sensor host stamps frames with its own, a Mid360 with the
+ * device's), so a frame's stamp is only compared with other frames' stamps: a
+ * frame keeps its distance from the frame before it, within the limits of the
+ * LiDAR/IMU entries around it in the file. It therefore never delays them,
+ * whatever the offset between the clocks. A frame with none before it waits for
+ * its own stamp if that lies between those entries' stamps.
+ * Frames before the first LiDAR/IMU entry, or in a recording without any, are
+ * paced by their own stamps; that first entry then follows at once.
  *
  * When the recording is exhausted isFinished() returns true. Unlike a hardware
  * driver, the driver does not know about the consumer's stream lifetime; the
@@ -81,7 +85,6 @@ private:
 
   ScanPlayer player_;
   const bool has_camera_frames_;
-  const bool has_sensor_entries_; // LiDAR or IMU: they drive the pacing
   std::atomic<double> speed_;
   std::jthread thread_;
 

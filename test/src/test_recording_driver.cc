@@ -316,6 +316,93 @@ TEST(RecordingSensorDriver, CameraFramesOnAnotherClockDoNotStallPlayback) {
   }
 }
 
+namespace {
+constexpr uint64_t kMs = 1'000'000ULL;
+
+/// Plays a recording at 1x and returns when `count` items have arrived.
+void playAll(const std::filesystem::path &path, Trace &trace, size_t count) {
+  msensor::RecordingSensorDriver driver(path, 1.0);
+  trace.attach(driver);
+  driver.startSampling();
+  EXPECT_TRUE(trace.waitFor(count, 10s));
+  driver.stopSampling();
+}
+} // namespace
+
+// A small offset is the hard case, because the frame's stamp looks plausible.
+// The IMU must keep its own pace all the same.
+TEST(RecordingSensorDriver, ACameraClockSlightlyAheadDoesNotDelayTheImu) {
+  for (const uint64_t ahead_ms : {40ULL, 600ULL}) {
+    TempRecording recording("slightly_ahead_" + std::to_string(ahead_ms));
+    constexpr uint64_t kSensor = 1'000'000'000'000ULL;
+    uint32_t frames = 0;
+    for (uint32_t i = 0; i <= 30; ++i) {
+      recording.recorder.record(imuAt(kSensor + i * 10 * kMs, i));
+      if (i % 5 == 0) {
+        recording.recorder.record(
+            makeFrame(kSensor + (i * 10 + ahead_ms) * kMs, frames++));
+      }
+    }
+    Trace trace;
+    playAll(recording.path, trace, 31 + frames);
+    // The last IMU sample is due after 300 ms; were the frames waited for, it
+    // would come ahead_ms later.
+    const auto took = trace.between(0, trace.items.size() - 2);
+    EXPECT_FALSE(trace.items[trace.items.size() - 2].camera);
+    EXPECT_GE(took, 290ms) << ahead_ms;
+    EXPECT_LT(took, 600ms) << ahead_ms;
+  }
+}
+
+// The LiDAR starts after the camera: the frames before it are not a burst.
+TEST(RecordingSensorDriver, FramesBeforeTheFirstSensorEntryArePaced) {
+  constexpr uint64_t kSensor = 1'000'000'000'000ULL;
+  // The same clock, and a camera far behind and far ahead of the LiDAR's.
+  for (const uint64_t camera :
+       {kSensor - 330 * kMs, uint64_t{5} * kMs, kSensor + 3'600'000 * kMs}) {
+    TempRecording recording("leading");
+    for (uint32_t i = 0; i < 4; ++i) {
+      recording.recorder.record(makeFrame(camera + i * 100 * kMs, i));
+    }
+    recording.recorder.record(imuAt(kSensor, 0));
+    recording.recorder.record(makeFrame(camera + 400 * kMs, 4));
+    recording.recorder.record(imuAt(kSensor + 200 * kMs, 1));
+
+    Trace trace;
+    playAll(recording.path, trace, 7);
+    for (size_t i = 0; i < 4; ++i) {
+      EXPECT_TRUE(trace.items[i].camera);
+    }
+    EXPECT_GE(trace.between(0, 3), 290ms) << camera;
+    EXPECT_GE(trace.between(3, 5), 90ms) << camera;  // the frames' own pace
+    EXPECT_GE(trace.between(4, 6), 190ms) << camera; // and the IMU's
+    EXPECT_LT(trace.between(0, 6), 2s) << camera;
+  }
+}
+
+// The LiDAR and IMU stop for a while, or for good: the camera goes on.
+TEST(RecordingSensorDriver, FramesInAndAfterASensorPauseArePaced) {
+  constexpr uint64_t kSensor = 1'000'000'000'000ULL;
+  for (const uint64_t camera : {kSensor, kSensor + 3'600'000 * kMs}) {
+    TempRecording recording("pause");
+    recording.recorder.record(imuAt(kSensor, 0));
+    for (uint32_t i = 0; i < 4; ++i) { // more than 1 s after the IMU sample
+      recording.recorder.record(makeFrame(camera + (1100 + i * 100) * kMs, i));
+    }
+    recording.recorder.record(imuAt(kSensor + 1500 * kMs, 1));
+    for (uint32_t i = 4; i < 7; ++i) {
+      recording.recorder.record(makeFrame(camera + (1100 + i * 100) * kMs, i));
+    }
+    Trace trace;
+    playAll(recording.path, trace, 9);
+    EXPECT_GE(trace.between(1, 4), 290ms) << camera;
+    EXPECT_FALSE(trace.items[5].camera);
+    EXPECT_GE(trace.between(0, 5), 1490ms) << camera;
+    EXPECT_LT(trace.between(0, 5), 3s) << camera;
+    EXPECT_GE(trace.between(6, 8), 190ms) << camera;
+  }
+}
+
 TEST(RecordingSensorDriver, ARecordingOfFramesOnlyIsPacedByThem) {
   TempRecording recording("frames_only");
   recording.recorder.record(makeFrame(1'000'000'000, 0));
