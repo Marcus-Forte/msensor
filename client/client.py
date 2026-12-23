@@ -262,9 +262,9 @@ def parse_args():
     parser.add_argument("--camera", action="store_true", help="Subscribe to the camera stream")
     parser.add_argument(
         "--log-level",
-        default="INFO",
+        default="WARNING",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-        help="Logging level (default: INFO)",
+        help="Logging level (default: WARNING)",
     )
     return parser.parse_args()
 

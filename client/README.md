@@ -16,4 +16,5 @@ amber while connecting, red when unreachable (retried every 1 to 2 s). It follow
 not notice a server that stops answering without closing the connection (pulled cable). Tests:
 `uv run python -m unittest`.
 
-With no stream flag the client subscribes to IMU, LiDAR and camera.
+With no stream flag the client subscribes to IMU, LiDAR and camera. It logs warnings and errors only; `--log-level INFO`
+also logs the samples it receives and the errors of each stream.
