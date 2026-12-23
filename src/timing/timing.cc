@@ -15,4 +15,10 @@ uint64_t getNowNs() {
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+
+uint64_t getWallClockNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 } // namespace msensor::timing

@@ -12,7 +12,7 @@ Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/
 - The toolchain lives in the `mdnf1992/cpp-dev` image (devcontainer, arm64). `git submodule update --init` first.
 - `cmake --preset gcc && cmake --build --preset build-gcc && ctest --preset test-gcc` (output in `build/gcc`); CI runs the same. One test: `build/gcc/test/test_recorder --gtest_filter=Suite.Name`.
 - Sanitizers: presets `asan`/`build-asan`/`test-asan` (GCC) and `tsan`/`build-tsan`/`test-tsan` (clang-21, because GCC's TSan dies with SIGILL on BTI-capable hosts). `test-asan` sets `detect_container_overflow=0` for the uninstrumented protobuf; `test-tsan` excludes the real-gRPC suites, whose reports are false positives.
-- `MSENSOR_BUILD_PUBLISHER` (ON here, OFF as a subproject) gates `sensor_publisher`, the camera/RPLidar/ICM20948 drivers, their dependencies (OpenCV, libi2c, `rplidar_sdk`) and the tests. After touching CMake or includes, also build with `-DMSENSOR_BUILD_PUBLISHER=OFF`: that is what mslam sees.
+- `MSENSOR_BUILD_PUBLISHER` (ON here, OFF as a subproject) gates `sensor_publisher`, the camera/RPLidar/ICM20948 drivers, their dependencies (OpenCV, GStreamer, libi2c, `rplidar_sdk`) and the tests. After touching CMake or includes, also build with `-DMSENSOR_BUILD_PUBLISHER=OFF`: that is what mslam sees.
 - No hardware: `sensor_publisher config/sim_config.json`.
 - `bench_msensor` (`test/`, not in CTest) prints a time and an output checksum per row; compare two builds with it. Real recordings are in mslam (`test/data/*.pbscan`).
 - `-DFORMAT_CODE=ON` runs `clang-format -i` on the sources during the build.
@@ -34,7 +34,7 @@ Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/
 - A driver without a consumer does no work and consumes no sequence numbers, except the RPLidar and the Mid360's IMU.
 - `SamplingThread` must be the last member of a driver, so it is joined before the members its loop uses are destroyed.
 - IMU acceleration is in g, not m/s².
-- Camera stamps may be on another clock than the LiDAR's (a Mid360 stamps with its own). `RecordingSensorDriver` paces by the LiDAR/IMU clock and places a frame by its distance from the previous one; do not compare the two clocks (`recording_driver.hh`).
+- `OpenCvCamera` stamps with the host's wall clock (the capture time, when the pipeline's source is live) and a Mid360 with its own, which matches only while it follows the host over PTP; msensor does not check that. The other drivers stamp with the monotonic clock. `RecordingSensorDriver` paces by the LiDAR/IMU clock and places a frame by its distance from the previous one; do not compare the two clocks (`recording_driver.hh`).
 - The Livox SDK may call a control callback late, twice, never, or after `LivoxLidarSdkUninit()`; see `control()` in `src/lidar/mid360.cc`. `test_mid360` replaces the SDK at link time.
 - mslam relies on `SensorsRemoteClient` counting losses without changing delivery, and on `linkUp()` / `lastScanAge()` telling an idle server from an unreachable one.
 - Runtime image: `debian:sid-slim`, because its `libstdc++6` must match the build image's GCC; do not copy libstdc++ from the build stage. The Dockerfile copies `/usr/local/lib/aarch64-linux-gnu/`, so it only builds for arm64 as it is.

@@ -17,7 +17,7 @@ Add it with `add_subdirectory()` and link what you need:
 | `msensor::server`, `msensor::bus` | Serves drivers over gRPC; the in-process bus behind it |
 | `msensor::sensor_factory` | `makeSensors()`: all drivers of a config (needs `MSENSOR_BUILD_PUBLISHER`) |
 
-`MSENSOR_BUILD_PUBLISHER` (ON when msensor is built on its own, OFF in another project) adds `sensor_publisher`, the camera, RPLidar and ICM20948 drivers and the tests. Only these need OpenCV, libi2c and the RPLidar SDK. Without it, msensor needs protobuf, gRPC, jsoncpp and the Livox SDK (a submodule).
+`MSENSOR_BUILD_PUBLISHER` (ON when msensor is built on its own, OFF in another project) adds `sensor_publisher`, the camera, RPLidar and ICM20948 drivers and the tests. Only these need OpenCV, GStreamer (`gstreamer-1.0`, `-app-1.0`, `-video-1.0`), libi2c and the RPLidar SDK. Without it, msensor needs protobuf, gRPC, jsoncpp and the Livox SDK (a submodule).
 
 ## Usage
 
@@ -43,7 +43,7 @@ Every config key is optional and every sensor is off by default. An unknown top-
 | `mid360.scan_pattern` | `"non_repetitive"` | `"non_repetitive"`, `"repetitive"` or `"low_frame_rate"` |
 | `icm20948.enable` | `false` | Skipped when the Mid360 supplies the IMU |
 | `icm20948.i2c_bus` | `1` | I2C bus index |
-| `camera.enable`, `camera.pipeline` | `false`, libcamera pipeline | OpenCV GStreamer camera |
+| `camera.enable`, `camera.pipeline` | `false`, libcamera pipeline | GStreamer pipeline ending in an appsink that receives BGR, BGRx, BGRA, GRAY8 or JPEG; one that cannot start is logged and the other sensors run without it |
 | `camera.encoding` | `"raw"` | `"raw"` or `"jpeg"` (pipeline already delivers JPEG; passed through) |
 | `camera.jpeg_quality` | `85` | 0..100, for raw and simulated frames |
 | `sim.lidar`, `sim.imu`, `sim.camera` | `false` | Use the simulated driver instead of the hardware one of the same kind |
@@ -110,7 +110,7 @@ Via docker use `docker run --rm -v ./:/app mdnf1992/msensor remote_recorder -a <
 
 Each entry of a `.pbscan` file is a native-endian `uint64` byte count followed by a serialized `sensors::RecordingEntry` (`proto/recording.proto`). An entry is a scan, an IMU sample or a camera frame (the `CameraStreamReply` as streamed, normally MJPEG, about 12 MB per minute for 640x480 at 10 Hz in a plain scene; much more for larger or busier images). Readers skip kinds they do not know. `scan_checker -f <file>` counts the entries; `playback_publisher -f <file>` serves them again over gRPC, including recorded frames through `CameraService` with their bytes and stamps unchanged (without frames it answers UNAVAILABLE).
 
-Camera stamps come from the sensor host's clock, which need not be the LiDAR's (a Mid360 stamps with its own). Playback is therefore paced by the LiDAR and IMU stamps; a frame keeps its distance from the frame before it but always stays between the scans and IMU samples around it in the file, so it never delays them. Frames recorded before the first scan or IMU sample, or without any, are paced by their own stamps.
+Camera stamps are on the sensor host's wall clock: the time a live source gives the frame, or the time it was read if the source gives none. With `libcamerasrc` on a Raspberry Pi that is the start of the frame's readout, so the exposure lies just before it. Elements that re-time frames, such as `videorate`, change the stamp. A Mid360 stamps with its own clock, which follows the host's while it is synchronised over PTP (`ptp-master` in `deployment/docker-compose.yml`); without PTP the two cannot be compared. The simulators, the RPLidar and the ICM20948 stamp with the host's monotonic clock. Playback is therefore paced by the LiDAR and IMU stamps; a frame keeps its distance from the frame before it but always stays between the scans and IMU samples around it in the file, so it never delays them. Frames recorded before the first scan or IMU sample, or without any, are paced by their own stamps.
 
 ## Benchmark
 

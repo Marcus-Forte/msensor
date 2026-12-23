@@ -7,7 +7,7 @@ performing acquisition depends on the driver:
 | --- | --- |
 | `RPLidar` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads scans and emits its callback. |
 | `ICM20948` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads samples and emits its callback. |
-| `OpenCvCamera` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly captures a frame, encodes it as JPEG and emits its callback. |
+| `OpenCvCamera` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly captures a frame, encodes it as JPEG and emits its callback. GStreamer captures on its own threads behind it. |
 | `SimLidar`, `SimImu`, `SimCamera` | Each simulator starts its own `SamplingThread` (`std::jthread`) in `startSampling()` and emits generated data from it. |
 | `Mid360` | Starts the Livox SDK with `LivoxLidarSdkStart()` and receives data through SDK callbacks; msensor does not create a sampling `std::jthread` for it. |
 | `RecordingSensorDriver` | Own `std::jthread`, started by `startSampling()`; parses the recording, paces entries by their timestamps and emits them. |
@@ -28,7 +28,9 @@ two modes:
 - Free-running (`startFreeRunning(step)`; `RPLidar`, `OpenCvCamera`): the work is
   itself a blocking read, so `step` is called back to back and returns how long
   to back off before the next call (zero for none). `RPLidar` backs off 10 ms
-  when no scan was grabbed, `OpenCvCamera` 100 ms when capture or grab fails.
+  when no scan was grabbed, `OpenCvCamera` 100 ms when its device fails or its
+  pipeline has failed or ended. A running pipeline is waited for in steps of at
+  most 100 ms, so one that delivers nothing does not hold up `stopSampling()`.
 
 All waits are stop-aware, so `stopSampling()` returns promptly even with a long
 period or back-off. Starting while running and stopping while not running are

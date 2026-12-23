@@ -35,7 +35,7 @@ target_link_libraries(test_sim_drivers msensor::sim_camera msensor::sim_lidar gt
 gtest_discover_tests(test_sim_drivers)
 
 add_executable(test_camera_drivers src/test_camera_drivers.cc)
-target_link_libraries(test_camera_drivers msensor::opencv_camera msensor::sim_camera msensor::jpeg gtest_main gtest)
+target_link_libraries(test_camera_drivers msensor::opencv_camera msensor::sim_camera msensor::jpeg msensor::timing gtest_main gtest)
 gtest_discover_tests(test_camera_drivers)
 
 add_executable(test_sampling_thread src/test_sampling_thread.cc)
