@@ -8,7 +8,9 @@ mid360.cc)
 add_library(msensor::mid360 ALIAS msensor_mid360)
 target_link_libraries(msensor_mid360 livox_lidar_sdk_static msensor::interface)
 
-add_library(msensor_rp_lidar
+if(MSENSOR_BUILD_PUBLISHER)
+  add_library(msensor_rp_lidar
   rp_lidar.cc)
-add_library(msensor::rp_lidar ALIAS msensor_rp_lidar)
-target_link_libraries(msensor_rp_lidar rplidar_sdk msensor::interface)
+  add_library(msensor::rp_lidar ALIAS msensor_rp_lidar)
+  target_link_libraries(msensor_rp_lidar rplidar_sdk msensor::interface)
+endif()

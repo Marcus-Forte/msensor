@@ -7,7 +7,7 @@ gtest_discover_tests(test_recorder)
 
 add_executable(test_client_server src/test_client_server.cc)
 target_include_directories(test_client_server PRIVATE mocks)
-target_link_libraries(test_client_server msensor::server msensor::scan_recorder msensor::sim_lidar msensor::sim_imu msensor::sim_camera gtest_main gtest gmock)
+target_link_libraries(test_client_server msensor::server msensor::client msensor::scan_recorder msensor::sim_lidar msensor::sim_imu msensor::sim_camera gtest_main gtest gmock)
 gtest_discover_tests(test_client_server)
 
 add_executable(test_conversions src/test_conversions.cc)
@@ -23,7 +23,7 @@ target_link_libraries(test_sensor_bus msensor::bus gtest_main gtest)
 gtest_discover_tests(test_sensor_bus)
 
 add_executable(test_sequence_gap_counter src/test_sequence_gap_counter.cc)
-target_link_libraries(test_sequence_gap_counter msensor::server gtest_main gtest)
+target_link_libraries(test_sequence_gap_counter msensor::client gtest_main gtest)
 gtest_discover_tests(test_sequence_gap_counter)
 
 add_executable(test_recording_driver src/test_recording_driver.cc)
@@ -66,4 +66,4 @@ gtest_discover_tests(test_log)
 # Benchmark of the conversion, playback, recording and gRPC paths; not a test.
 # Run: bench_msensor [--passes N] [recording.pbscan ...]
 add_executable(bench_msensor bench_msensor.cc)
-target_link_libraries(bench_msensor msensor::server msensor::scan_recorder msensor::file msensor::jpeg)
+target_link_libraries(bench_msensor msensor::server msensor::client msensor::scan_recorder msensor::file msensor::jpeg)
