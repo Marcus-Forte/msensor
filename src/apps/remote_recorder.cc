@@ -98,10 +98,12 @@ int main(int argc, char **argv) {
     recorder.start();
   }
 
-  // A recorder wants every sample: ~5 s of IMU at 200 Hz and 16 scans (about
-  // 2.4 MiB of Mid360 scans) of slack for a slow disk.
+  // A recorder wants every sample, so it asks for the server's largest queues
+  // (kLidarQueueLimits and kImuQueueLimits in grpc/sensor_stream.hh): slack for
+  // a slow disk or network of about 3 s of Mid360 scans (10 MB) at 21 Hz and
+  // 20 s of IMU samples at 200 Hz.
   msensor::SensorsRemoteClient client(
-      address, {.scan_queue_size = 16, .imu_queue_size = 1000});
+      address, {.scan_queue_size = 64, .imu_queue_size = 4000});
   client.init();
   std::cout << "Connecting to " << address << "..." << std::endl;
 

@@ -7,7 +7,6 @@
 #include "msensor/imu/sim_imu.hh"
 #include "msensor/interface/CallbackSlot.hh"
 #include "msensor/lidar/sim_lidar.hh"
-#include "msensor/recorder/bus_recorder.hh"
 #include "msensor/recorder/recording_camera.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "msensor/recorder/scan_recorder.hh"
@@ -667,87 +666,6 @@ TEST(SensorsServerTest, ClientReportsLinkAndSampleAges) {
   EXPECT_TRUE(wait_for([&] { return !client.linkUp(); }, 6000ms));
   EXPECT_TRUE(client.lastScanAge().has_value());
   client.stop();
-}
-
-// A recorder on the sensor host and a gRPC client read the same bus at once;
-// the recording is complete and in order whatever the client does.
-TEST(SensorsServerTest, RecordingWhileAClientStreamsFromTheSameBus) {
-  const std::string address = "127.0.0.1:50084";
-  constexpr uint32_t kImu = 600;
-  constexpr uint32_t kScansEvery = 20;
-  auto feed = std::make_shared<FeedSensor>();
-  auto bus = std::make_shared<msensor::SensorBus>(
-      msensor::Sensors{.imu = feed, .lidar = feed});
-  const auto path = std::filesystem::temp_directory_path() /
-                    ("msensor_record_while_streaming_" +
-                     std::to_string(::getpid()) + ".pbscan");
-
-  msensor::BusRecorder recorder(bus);
-  recorder.start(path.string());
-  msensor::SensorsServer server({.listen_address = address}, bus);
-  server.start();
-
-  msensor::SensorsRemoteClient client(
-      address, {.scan_queue_size = 64, .imu_queue_size = 1000});
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<uint32_t> client_imus;
-  client.setImuCallback([&](const msensor::IMUData &imu) {
-    std::lock_guard lock(m);
-    client_imus.push_back(imu.header.sequence_number);
-    cv.notify_all();
-  });
-  client.start();
-
-  for (uint32_t i = 0; i < kImu; ++i) {
-    msensor::IMUData imu{};
-    imu.header = {1'000'000'000ULL + i, i};
-    feed->push(imu);
-    if (i % kScansEvery == 0) {
-      feed->push(makeScan(i / kScansEvery, 50));
-    }
-    std::this_thread::sleep_for(500us);
-  }
-  {
-    std::unique_lock lock(m);
-    ASSERT_TRUE(cv.wait_for(lock, 10s, [&] {
-      return !client_imus.empty() && client_imus.back() == kImu - 1;
-    }));
-  }
-  client.stop();
-  server.stop();
-  const auto stats = recorder.stop();
-
-  EXPECT_EQ(stats.imu.written, kImu);
-  EXPECT_EQ(stats.lidar.written, kImu / kScansEvery);
-  EXPECT_EQ(stats.imu.dropped + stats.lidar.dropped, 0U);
-
-  size_t imus = 0, scans = 0;
-  {
-    msensor::ScanPlayer player(path);
-    while (player.next()) {
-      const auto &entry = player.getLastEntry();
-      if (entry.has_imu()) {
-        ASSERT_EQ(entry.imu().header().sequence_number(), imus);
-        ++imus;
-      } else if (entry.has_scan()) {
-        ASSERT_EQ(entry.scan().header().sequence_number(), scans);
-        ++scans;
-      }
-    }
-  }
-  EXPECT_EQ(imus, kImu);
-  EXPECT_EQ(scans, kImu / kScansEvery);
-  {
-    // The client got an in-order, gap-free tail of the same samples.
-    std::lock_guard lock(m);
-    ASSERT_FALSE(client_imus.empty());
-    for (size_t i = 1; i < client_imus.size(); ++i) {
-      ASSERT_EQ(client_imus[i], client_imus[i - 1] + 1);
-    }
-    EXPECT_EQ(client.lostImuSamples(), 0U);
-  }
-  std::filesystem::remove(path);
 }
 
 namespace {

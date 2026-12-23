@@ -59,91 +59,6 @@ TEST_F(ConfigTest, EmptyObjectGivesDefaults) {
   EXPECT_FALSE(c.sim.lidar);
   EXPECT_FALSE(c.sim.imu);
   EXPECT_FALSE(c.sim.camera);
-  EXPECT_FALSE(c.recording.enable);
-  EXPECT_TRUE(c.recording.file.empty());
-  EXPECT_EQ(c.recording.scan_queue, 256u);
-  EXPECT_EQ(c.recording.imu_queue, 8192u);
-}
-
-TEST_F(ConfigTest, RecordingKeysPresent) {
-  const Config c = load(R"({
-    "recording": {"enable": true, "file": "/data/run.pbscan",
-                  "scan_queue": 32, "imu_queue": 1000}
-  })");
-  EXPECT_TRUE(c.recording.enable);
-  EXPECT_EQ(c.recording.file, "/data/run.pbscan");
-  EXPECT_EQ(c.recording.scan_queue, 32u);
-  EXPECT_EQ(c.recording.imu_queue, 1000u);
-}
-
-TEST_F(ConfigTest, RecordingKeysAbsentOrPartialKeepDefaults) {
-  // No object, an empty object and a disabled one all leave recording off.
-  EXPECT_FALSE(load(R"({"mid360": {"enable": true}})").recording.enable);
-  const Config empty = load(R"({"recording": {}})");
-  EXPECT_FALSE(empty.recording.enable);
-  EXPECT_EQ(empty.recording.scan_queue, Config{}.recording.scan_queue);
-
-  const Config only_file = load(R"({"recording": {"file": "a.pbscan"}})");
-  EXPECT_FALSE(only_file.recording.enable); // a file alone does not enable it
-  EXPECT_EQ(only_file.recording.file, "a.pbscan");
-  EXPECT_EQ(only_file.recording.scan_queue, 256u);
-  EXPECT_EQ(only_file.recording.imu_queue, 8192u);
-
-  const Config only_imu =
-      load(R"({"recording": {"enable": true, "imu_queue": 50}})");
-  EXPECT_TRUE(only_imu.recording.enable);
-  EXPECT_TRUE(only_imu.recording.file.empty());
-  EXPECT_EQ(only_imu.recording.scan_queue, 256u);
-  EXPECT_EQ(only_imu.recording.imu_queue, 50u);
-
-  // Other sections are unaffected by it.
-  const Config mixed =
-      load(R"({"recording": {"enable": true}, "sim": {"imu": true}})");
-  EXPECT_TRUE(mixed.sim.imu);
-  EXPECT_TRUE(mixed.recording.enable);
-}
-
-TEST_F(ConfigTest, RecordingCameraKeys) {
-  const Config off = load(R"({"recording": {"enable": true}})");
-  EXPECT_FALSE(off.recording.camera);
-  EXPECT_EQ(off.recording.camera_queue, 16u);
-  EXPECT_EQ(off.recording.camera_jpeg_quality, 85);
-
-  const Config on = load(R"({"recording": {"camera": true,
-    "camera_queue": 4, "camera_jpeg_quality": 70}})");
-  EXPECT_TRUE(on.recording.camera);
-  EXPECT_EQ(on.recording.camera_queue, 4u);
-  EXPECT_EQ(on.recording.camera_jpeg_quality, 70);
-
-  // Unset, the quality is the camera's, with or without a recording object.
-  EXPECT_EQ(load(R"({"camera": {"jpeg_quality": 55}, "recording": {}})")
-                .recording.camera_jpeg_quality,
-            55);
-  EXPECT_EQ(
-      load(R"({"camera": {"jpeg_quality": 55}})").recording.camera_jpeg_quality,
-      55);
-
-  EXPECT_THROW(load(R"({"recording": {"camera": 1}})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"camera_queue": 0}})"),
-               std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"camera_jpeg_quality": 101}})"),
-               std::runtime_error);
-}
-
-TEST_F(ConfigTest, RecordingRejectsBadValues) {
-  EXPECT_THROW(load(R"({"recording": 1})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"enable": "yes"}})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"file": 3}})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"scan_queue": 0}})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"imu_queue": -5}})"), std::runtime_error);
-  EXPECT_THROW(load(R"({"recording": {"imu_queue": 1.5}})"),
-               std::runtime_error);
-  try {
-    load(R"({"recording": {"scan_queue": 0}})");
-  } catch (const std::runtime_error &e) {
-    EXPECT_NE(std::string(e.what()).find("recording.scan_queue"),
-              std::string::npos);
-  }
 }
 
 TEST_F(ConfigTest, PerSensorKeys) {
@@ -179,14 +94,16 @@ TEST_F(ConfigTest, UnknownTopLevelKeysWarnAndAreIgnored) {
     "ads1115": {"enable": true, "i2c_bus": 6},
     "use_sensors": {"lidar": true},
     "lidar_device": 4,
+    "recording": {"enable": true, "file": "a.pbscan"},
     "sim": {"imu": true}
   })");
   msensor::log::setSink({});
   EXPECT_TRUE(c.sim.imu);
   EXPECT_FALSE(c.rplidar.enable);
   EXPECT_EQ(c.icm20948.i2c_bus, 1);
-  ASSERT_EQ(warnings.size(), 3u);
-  for (const char *key : {"'ads1115'", "'lidar_device'", "'use_sensors'"}) {
+  ASSERT_EQ(warnings.size(), 4u);
+  for (const char *key :
+       {"'ads1115'", "'lidar_device'", "'recording'", "'use_sensors'"}) {
     EXPECT_TRUE(std::ranges::any_of(warnings, [&](const std::string &text) {
       return text.contains(key);
     })) << key;
@@ -299,23 +216,19 @@ TEST_F(ConfigTest, BadFilesThrow) {
   EXPECT_THROW(Config::fromFile(dir_ / "missing.json"), std::runtime_error);
 }
 
-TEST(ConfigShipped, TemplatesParse) {
+TEST(ConfigShipped, TemplatesParseWithoutWarnings) {
+  int warnings = 0;
+  msensor::log::setSink([&](msensor::log::Level level, std::string_view) {
+    warnings += level == msensor::log::Level::warn;
+  });
   const fs::path root = MSENSOR_SOURCE_DIR;
   for (const char *name :
        {"config/publisher_config.json", "deployment/config/publisher_config.json",
         "config/sim_config.json"}) {
     EXPECT_NO_THROW(Config::fromFile(root / name)) << name;
   }
-}
-
-TEST(ConfigShipped, TemplatesHaveRecordingDisabled) {
-  const fs::path root = MSENSOR_SOURCE_DIR;
-  for (const char *name : {"config/publisher_config.json",
-                           "deployment/config/publisher_config.json"}) {
-    const Config c = Config::fromFile(root / name);
-    EXPECT_FALSE(c.recording.enable) << name;
-    EXPECT_FALSE(c.recording.camera) << name;
-  }
+  msensor::log::setSink({});
+  EXPECT_EQ(warnings, 0) << "a template has a key fromFile() does not know";
 }
 
 TEST(ConfigShipped, SimConfigSelectsOnlySimulators) {
