@@ -107,6 +107,33 @@ TEST_F(ConfigTest, RecordingKeysAbsentOrPartialKeepDefaults) {
   EXPECT_TRUE(mixed.recording.enable);
 }
 
+TEST_F(ConfigTest, RecordingCameraKeys) {
+  const Config off = load(R"({"recording": {"enable": true}})");
+  EXPECT_FALSE(off.recording.camera);
+  EXPECT_EQ(off.recording.camera_queue, 16u);
+  EXPECT_EQ(off.recording.camera_jpeg_quality, 85);
+
+  const Config on = load(R"({"recording": {"camera": true,
+    "camera_queue": 4, "camera_jpeg_quality": 70}})");
+  EXPECT_TRUE(on.recording.camera);
+  EXPECT_EQ(on.recording.camera_queue, 4u);
+  EXPECT_EQ(on.recording.camera_jpeg_quality, 70);
+
+  // Unset, the quality is the camera's, with or without a recording object.
+  EXPECT_EQ(load(R"({"camera": {"jpeg_quality": 55}, "recording": {}})")
+                .recording.camera_jpeg_quality,
+            55);
+  EXPECT_EQ(
+      load(R"({"camera": {"jpeg_quality": 55}})").recording.camera_jpeg_quality,
+      55);
+
+  EXPECT_THROW(load(R"({"recording": {"camera": 1}})"), std::runtime_error);
+  EXPECT_THROW(load(R"({"recording": {"camera_queue": 0}})"),
+               std::runtime_error);
+  EXPECT_THROW(load(R"({"recording": {"camera_jpeg_quality": 101}})"),
+               std::runtime_error);
+}
+
 TEST_F(ConfigTest, RecordingRejectsBadValues) {
   EXPECT_THROW(load(R"({"recording": 1})"), std::runtime_error);
   EXPECT_THROW(load(R"({"recording": {"enable": "yes"}})"), std::runtime_error);
@@ -344,6 +371,7 @@ TEST(ConfigShipped, TemplatesHaveRecordingDisabled) {
                            "deployment/config/publisher_config.json"}) {
     const Config c = Config::fromFile(root / name);
     EXPECT_FALSE(c.recording.enable) << name;
+    EXPECT_FALSE(c.recording.camera) << name;
   }
 }
 

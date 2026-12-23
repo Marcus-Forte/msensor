@@ -24,17 +24,18 @@ _sym_db = _symbol_database.Default()
 
 import lidar_pb2 as lidar__pb2
 import imu_pb2 as imu__pb2
+import camera_pb2 as camera__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0frecording.proto\x12\x07sensors\x1a\x0blidar.proto\x1a\timu.proto\"`\n\x0eRecordingEntry\x12$\n\x04scan\x18\x01 \x01(\x0b\x32\x14.sensors.PointCloud3H\x00\x12\x1f\n\x03imu\x18\x02 \x01(\x0b\x32\x10.sensors.IMUDataH\x00\x42\x07\n\x05\x65ntry\"5\n\x0fsaveFileRequest\x12\x15\n\x08\x66ilename\x18\x01 \x01(\tH\x00\x88\x01\x01\x42\x0b\n\t_filenameb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0frecording.proto\x12\x07sensors\x1a\x0blidar.proto\x1a\timu.proto\x1a\x0c\x63\x61mera.proto\"\x8e\x01\n\x0eRecordingEntry\x12$\n\x04scan\x18\x01 \x01(\x0b\x32\x14.sensors.PointCloud3H\x00\x12\x1f\n\x03imu\x18\x02 \x01(\x0b\x32\x10.sensors.IMUDataH\x00\x12,\n\x06\x63\x61mera\x18\x03 \x01(\x0b\x32\x1a.sensors.CameraStreamReplyH\x00\x42\x07\n\x05\x65ntry\"5\n\x0fsaveFileRequest\x12\x15\n\x08\x66ilename\x18\x01 \x01(\tH\x00\x88\x01\x01\x42\x0b\n\t_filenameb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'recording_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_RECORDINGENTRY']._serialized_start=52
-  _globals['_RECORDINGENTRY']._serialized_end=148
-  _globals['_SAVEFILEREQUEST']._serialized_start=150
-  _globals['_SAVEFILEREQUEST']._serialized_end=203
+  _globals['_RECORDINGENTRY']._serialized_start=67
+  _globals['_RECORDINGENTRY']._serialized_end=209
+  _globals['_SAVEFILEREQUEST']._serialized_start=211
+  _globals['_SAVEFILEREQUEST']._serialized_end=264
 # @@protoc_insertion_point(module_scope)

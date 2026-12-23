@@ -65,6 +65,7 @@ package "Recording" as Rec {
     class BusRecorder
     class ScanPlayer
     class RecordingSensorDriver
+    class RecordingCamera
 }
 
 package "Configuration" as Cfg {
@@ -110,10 +111,13 @@ SimAdc .up.|> IAdc
 RecordingSensorDriver .up.|> ILidar
 RecordingSensorDriver .up.|> IImu
 RecordingSensorDriver o-- ScanPlayer
-BusRecorder o-- SensorBus : subscribes to lidar, imu
+RecordingCamera .up.|> ICamera
+RecordingCamera o-- RecordingSensorDriver : camera frames
+BusRecorder o-- SensorBus : subscribes to lidar, imu, camera (opt-in)
 BusRecorder *-- ScanRecorder : writer thread
 ScanRecorder ..> ILidar : records
 ScanRecorder ..> IImu : records
+ScanRecorder ..> Proto : records camera frames (CameraStreamReply)
 
 ' Remote client consumes the gRPC services as local interfaces
 class SensorsRemoteClient
@@ -121,6 +125,9 @@ SensorsRemoteClient .up.|> ILidar
 SensorsRemoteClient .up.|> IImu
 SensorsRemoteClient --> LidarServiceImpl : getLidarScan
 SensorsRemoteClient --> ImuServiceImpl : getImuData
+' Frames as received (protobuf), so it is not an ICamera
+class RemoteCameraClient
+RemoteCameraClient --> CameraServiceImpl : getCameraFrame
 
 ' sensor_publisher: Config -> makeSensors() -> Sensors -> SensorsServer
 Config --> MakeSensors : read by

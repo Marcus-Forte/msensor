@@ -9,6 +9,8 @@
 #include "msensor/recorder/scan_player.hh"
 #include "recording.pb.h"
 
+#include <opencv2/imgcodecs.hpp>
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -610,4 +612,183 @@ TEST(BusRecorder, ConfigDefaultsMatchTheRecorderDefaults) {
   const msensor::BusRecorderOptions options;
   EXPECT_EQ(config.recording.scan_queue, options.scan_queue);
   EXPECT_EQ(config.recording.imu_queue, options.imu_queue);
+  EXPECT_EQ(config.recording.camera, options.camera);
+  EXPECT_EQ(config.recording.camera_queue, options.camera_queue);
+  EXPECT_EQ(config.recording.camera_jpeg_quality, options.jpeg_quality);
+}
+
+namespace {
+
+class FeedCamera : public msensor::ICamera {
+public:
+  void startSampling() override {}
+  void stopSampling() override {}
+  void setFrameCallback(FrameCallback callback) override {
+    frames_.setCallback(std::move(callback));
+  }
+  bool isOpened() const override { return true; }
+  void release() override {}
+  bool hasConsumer() const { return frames_.hasCallback(); }
+  void push(msensor::CameraFrame frame) { frames_.emit(std::move(frame)); }
+
+private:
+  msensor::CallbackSlot<msensor::CameraFrame> frames_;
+};
+
+std::vector<uchar> jpegOf(int width, int height, int quality) {
+  cv::Mat image(height, width, CV_8UC3);
+  cv::randu(image, 0, 255);
+  std::vector<uchar> out;
+  cv::imencode(".jpg", image, out, {cv::IMWRITE_JPEG_QUALITY, quality});
+  return out;
+}
+
+msensor::CameraFrame jpegFrame(uint32_t seq, const std::vector<uchar> &bytes) {
+  msensor::CameraFrame frame;
+  frame.header = {3'000'000'000ULL + seq, seq};
+  frame.mat = cv::Mat(bytes, true).reshape(1, 1);
+  frame.encoding = msensor::CameraFrameEncoding::Jpeg;
+  return frame;
+}
+
+std::vector<sensors::CameraStreamReply> framesIn(const std::string &file) {
+  std::vector<sensors::CameraStreamReply> out;
+  msensor::ScanPlayer player(file);
+  while (player.next()) {
+    if (player.getLastEntry().has_camera()) {
+      out.push_back(player.getLastEntry().camera());
+    }
+  }
+  return out;
+}
+
+struct Rig {
+  std::shared_ptr<FeedSensor> feed = std::make_shared<FeedSensor>();
+  std::shared_ptr<FeedCamera> camera = std::make_shared<FeedCamera>();
+  std::shared_ptr<msensor::SensorBus> bus;
+  explicit Rig(bool with_lidar_imu = true) {
+    msensor::Sensors sensors;
+    sensors.camera = camera;
+    if (with_lidar_imu) {
+      sensors.lidar = feed;
+      sensors.imu = feed;
+    }
+    bus = std::make_shared<msensor::SensorBus>(std::move(sensors));
+  }
+};
+
+msensor::BusRecorderOptions withCamera() {
+  msensor::BusRecorderOptions options;
+  options.camera = true;
+  return options;
+}
+
+} // namespace
+
+TEST(BusRecorder, TheCameraIsNotRecordedUnlessAsked) {
+  Rig rig;
+  TempFile file;
+  msensor::BusRecorder recorder(rig.bus);
+  recorder.start(file.str());
+  EXPECT_FALSE(rig.camera->hasConsumer());
+  rig.camera->push(jpegFrame(0, jpegOf(8, 8, 90)));
+  rig.feed->push(makeImu(0));
+  const auto stats = recorder.stop();
+  EXPECT_FALSE(stats.camera.recorded);
+  EXPECT_EQ(stats.camera.written, 0U);
+  EXPECT_TRUE(framesIn(file.str()).empty());
+}
+
+TEST(BusRecorder, JpegFramesPassThroughAndRawOnesAreEncoded) {
+  Rig rig;
+  TempFile file;
+  auto options = withCamera();
+  options.jpeg_quality = 40;
+  msensor::BusRecorder recorder(rig.bus, options);
+  recorder.start(file.str());
+  EXPECT_TRUE(rig.camera->hasConsumer());
+
+  const auto bytes = jpegOf(32, 24, 90);
+  rig.camera->push(jpegFrame(5, bytes));
+  msensor::CameraFrame raw;
+  raw.header = {4'000, 6};
+  raw.mat = cv::Mat(24, 32, CV_8UC3, cv::Scalar(10, 20, 30));
+  rig.camera->push(raw);
+  rig.camera->push(msensor::CameraFrame{}); // no image: counted as failed
+  const auto stats = recorder.stop();
+
+  EXPECT_TRUE(stats.camera.recorded);
+  EXPECT_EQ(stats.camera.written, 2U);
+  EXPECT_EQ(stats.camera.failed, 1U);
+  EXPECT_EQ(stats.camera.dropped, 0U);
+  EXPECT_FALSE(rig.camera->hasConsumer());
+
+  const auto frames = framesIn(file.str());
+  ASSERT_EQ(frames.size(), 2U);
+  EXPECT_EQ(frames[0].image_data(), std::string(bytes.begin(), bytes.end()));
+  EXPECT_EQ(frames[0].header().sequence_number(), 5U);
+  EXPECT_EQ(frames[0].header().timestamp(), 3'000'000'005ULL);
+  EXPECT_EQ(frames[0].encoding(), sensors::CameraEncoding::MJPEG);
+  EXPECT_EQ(frames[0].width(), 32U);
+  EXPECT_EQ(frames[0].height(), 24U);
+  std::vector<uchar> expected;
+  cv::imencode(".jpg", raw.mat, expected, {cv::IMWRITE_JPEG_QUALITY, 40});
+  EXPECT_EQ(frames[1].image_data(),
+            std::string(expected.begin(), expected.end()));
+}
+
+TEST(BusRecorder, RecordsACameraOnlyBusWhenAsked) {
+  Rig rig(false);
+  TempFile file;
+  msensor::BusRecorder off(rig.bus);
+  EXPECT_THROW(off.start(file.str()), std::logic_error);
+  msensor::BusRecorder recorder(rig.bus, withCamera());
+  recorder.start(file.str());
+  rig.camera->push(jpegFrame(0, jpegOf(8, 8, 90)));
+  EXPECT_EQ(recorder.stop().camera.written, 1U);
+}
+
+TEST(BusRecorder, AskingForACameraThatIsNotThereStillRecordsTheRest) {
+  auto feed = std::make_shared<FeedSensor>();
+  auto bus = busOf(feed);
+  TempFile file;
+  msensor::BusRecorder recorder(bus, withCamera());
+  recorder.start(file.str());
+  feed->push(makeImu(0));
+  const auto stats = recorder.stop();
+  EXPECT_FALSE(stats.camera.recorded);
+  EXPECT_EQ(stats.imu.written, 1U);
+}
+
+TEST(BusRecorder, TheCameraHasItsOwnBoundedQueue) {
+  Rig rig;
+  auto gate = std::make_shared<GatedFile>();
+  TempFile file;
+  auto options = withCamera();
+  options.camera_queue = 2;
+  msensor::BusRecorder recorder(rig.bus, options, gate);
+  recorder.start(file.str());
+  gate->closeGate();
+  const auto bytes = jpegOf(8, 8, 90);
+  rig.camera->push(jpegFrame(0, bytes));
+  ASSERT_TRUE(waitFor([&] { return gate->writerBlocked(); }));
+  for (uint32_t i = 1; i <= 5; ++i) {
+    rig.camera->push(jpegFrame(i, bytes));
+  }
+  EXPECT_EQ(recorder.stats().camera.dropped, 3U);
+  EXPECT_EQ(recorder.stats().lidar.dropped, 0U);
+  gate->openGate();
+  const auto stats = recorder.stop();
+  EXPECT_EQ(stats.camera.written, 3U);
+  EXPECT_EQ(stats.camera.dropped, 3U);
+  const auto frames = framesIn(file.str());
+  ASSERT_EQ(frames.size(), 3U);
+  EXPECT_EQ(frames.back().header().sequence_number(), 5U);
+}
+
+TEST(BusRecorder, RejectsAJpegQualityOutsideZeroToHundred) {
+  Rig rig;
+  auto options = withCamera();
+  options.jpeg_quality = 101;
+  EXPECT_THROW(msensor::BusRecorder(rig.bus, options), std::invalid_argument);
 }

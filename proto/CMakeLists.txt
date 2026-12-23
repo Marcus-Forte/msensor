@@ -60,11 +60,11 @@ add_library(msensor::adc_grpc ALIAS msensor_adc_grpc)
 target_include_directories(msensor_adc_grpc PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(msensor_adc_grpc msensor::header_proto ${_GRPC_GRPCPP} msensor::adc_proto)
 
-# --- Recording (depends on lidar + imu) ---
+# --- Recording (depends on lidar + imu + camera messages) ---
 add_library(msensor_recording_proto ${CMAKE_CURRENT_BINARY_DIR}/recording.pb.cc)
 add_library(msensor::recording_proto ALIAS msensor_recording_proto)
 target_include_directories(msensor_recording_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(msensor_recording_proto ${_PROTOBUF_LIBPROTOBUF} msensor::lidar_proto msensor::imu_proto)
+target_link_libraries(msensor_recording_proto ${_PROTOBUF_LIBPROTOBUF} msensor::lidar_proto msensor::imu_proto msensor::camera_proto)
 
 # Convenience targets that aggregate all proto/grpc libs
 add_library(msensor_sensors_proto INTERFACE)

@@ -11,6 +11,7 @@ imu_service.cc
 camera_service.cc
 adc_service.cc
 sensors_remote_client.cc
+remote_camera_client.cc
 shutdown_signal.cc)
 
 target_link_libraries(msensor_server msensor::sensors_proto msensor::sensors_grpc

@@ -13,7 +13,9 @@ namespace msensor {
 
 RecordingSensorDriver::RecordingSensorDriver(const std::filesystem::path &file,
                                              double speed, bool start_paused)
-    : player_(file), speed_(speed), paused_(start_paused) {
+    : player_(file),
+      has_camera_frames_(player_.contains(sensors::RecordingEntry::kCamera)),
+      speed_(speed), paused_(start_paused) {
   if (!std::isfinite(speed) || speed < 0.0) {
     throw std::invalid_argument("Playback speed must be non-negative");
   }
@@ -41,6 +43,11 @@ void RecordingSensorDriver::setScanCallback(ScanCallback callback) {
 
 void RecordingSensorDriver::setImuCallback(ImuCallback callback) {
   imu_callback_.setCallback(std::move(callback));
+}
+
+void RecordingSensorDriver::setRecordedFrameCallback(
+    RecordedFrameCallback callback) {
+  camera_callback_.setCallback(std::move(callback));
 }
 
 void RecordingSensorDriver::setPaused(bool paused) {
@@ -107,7 +114,38 @@ void RecordingSensorDriver::run(std::stop_token st) {
   bool have_origin = false;
   uint64_t origin_ns = 0;
   bool have_emitted_timestamp = false;
-  uint64_t last_emitted_timestamp_ns = 0;
+  uint64_t last_emitted_timestamp_ns = 0; // on the pacing clock
+  // The pacing clock is the LiDAR/IMU one, but until their first entry it is
+  // the camera's.
+  bool camera_clock = false;
+  // The last camera frame: its own stamp, and when it was due on the pacing
+  // clock.
+  bool have_frame = false;
+  uint64_t last_frame_stamp_ns = 0;
+  uint64_t last_frame_due_ns = 0;
+
+  // When a camera frame is due on the pacing clock (see the class comment).
+  const auto frame_due = [&](uint64_t stamp_ns) -> uint64_t {
+    if (!have_origin || camera_clock) {
+      return stamp_ns;
+    }
+    const uint64_t previous = last_emitted_timestamp_ns;
+    if (pacing_speed <= 0.0) {
+      return previous; // nothing is waited for: skip the look-ahead
+    }
+    const auto next = player_.nextSensorStamp();
+    uint64_t due = previous;
+    if (!have_frame) {
+      if (next && stamp_ns >= previous && stamp_ns <= *next) {
+        due = stamp_ns;
+      }
+    } else if (stamp_ns > last_frame_stamp_ns) {
+      due = std::max(previous,
+                     last_frame_due_ns + (stamp_ns - last_frame_stamp_ns));
+    }
+    // `next` may be older than `previous` (a scan carries the time it began).
+    return next ? std::max(previous, std::min(due, *next)) : due;
+  };
 
   // Preserve the media-time progress made at the old speed when changing the
   // wall-clock mapping. Unpaced playback anchors from the last emitted entry.
@@ -139,6 +177,8 @@ void RecordingSensorDriver::run(std::stop_token st) {
     origin_ns = 0;
     have_emitted_timestamp = false;
     last_emitted_timestamp_ns = 0;
+    camera_clock = false;
+    have_frame = false;
     finished_.store(false);
   };
 
@@ -180,6 +220,8 @@ void RecordingSensorDriver::run(std::stop_token st) {
     const auto &entry = player_.getLastEntry();
 
     uint64_t timestamp_ns = 0;
+    const bool is_frame =
+        entry.entry_case() == sensors::RecordingEntry::kCamera;
     switch (entry.entry_case()) {
     case sensors::RecordingEntry::kScan:
       timestamp_ns = entry.scan().header().timestamp();
@@ -187,13 +229,25 @@ void RecordingSensorDriver::run(std::stop_token st) {
     case sensors::RecordingEntry::kImu:
       timestamp_ns = entry.imu().header().timestamp();
       break;
+    case sensors::RecordingEntry::kCamera:
+      timestamp_ns = frame_due(entry.camera().header().timestamp());
+      break;
     default:
-      continue;
+      continue; // a kind this build does not know
     }
 
     if (!have_origin) {
       origin_ns = timestamp_ns;
       have_origin = true;
+      camera_clock = is_frame;
+    } else if (camera_clock && !is_frame) {
+      // The first LiDAR/IMU entry after leading frames: change to its clock.
+      // It is due now, right after the last of those frames.
+      origin_ns = timestamp_ns;
+      wall_start = std::chrono::steady_clock::now();
+      camera_clock = false;
+      last_frame_due_ns = timestamp_ns;
+      last_emitted_timestamp_ns = timestamp_ns;
     }
 
     bool restart_entry = false;
@@ -269,6 +323,12 @@ void RecordingSensorDriver::run(std::stop_token st) {
       break;
     case sensors::RecordingEntry::kImu:
       imu_callback_.emit(fromProtobuf(entry.imu()));
+      break;
+    case sensors::RecordingEntry::kCamera:
+      camera_callback_.emit(entry.camera());
+      last_frame_stamp_ns = entry.camera().header().timestamp();
+      last_frame_due_ns = timestamp_ns;
+      have_frame = true;
       break;
     default:
       break;

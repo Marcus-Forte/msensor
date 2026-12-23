@@ -9,6 +9,7 @@
 
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
+#include "remote_camera_client.hh"
 #include "sensors_remote_client.hh"
 
 namespace {
@@ -20,10 +21,13 @@ void request_stop(int) { g_should_stop = true; }
 
 void print_usage(const char *program) {
   std::cout
-      << "Usage: " << program << " -a <host:port> [-o <output.pbscan>]\n"
+      << "Usage: " << program
+      << " -a <host:port> [-o <output.pbscan>] [--camera]\n"
       << "  -a, --address <host:port>  Sensor server to record (required)\n"
       << "  -o, --output <file>        Recording to write [default: "
          "scan_<time>.pbscan]\n"
+      << "  -c, --camera               Record the camera stream too (much "
+         "larger files)\n"
       << "  -h, --help                 Show this help message\n"
       << "Ctrl-C stops the recording and closes the file.\n";
 }
@@ -33,15 +37,17 @@ void print_usage(const char *program) {
 int main(int argc, char **argv) {
   std::string address;
   std::string output;
+  bool record_camera = false;
 
   static const option long_options[] = {
       {"address", required_argument, nullptr, 'a'},
       {"output", required_argument, nullptr, 'o'},
+      {"camera", no_argument, nullptr, 'c'},
       {"help", no_argument, nullptr, 'h'},
       {nullptr, 0, nullptr, 0}};
 
   int opt;
-  while ((opt = getopt_long(argc, argv, "a:o:h", long_options, nullptr)) !=
+  while ((opt = getopt_long(argc, argv, "a:o:ch", long_options, nullptr)) !=
          -1) {
     switch (opt) {
     case 'a':
@@ -49,6 +55,9 @@ int main(int argc, char **argv) {
       break;
     case 'o':
       output = optarg;
+      break;
+    case 'c':
+      record_camera = true;
       break;
     case 'h':
       print_usage(argv[0]);
@@ -115,16 +124,44 @@ int main(int argc, char **argv) {
   });
   client.start();
 
+  std::atomic<bool> camera_flow{false};
+  std::atomic<std::size_t> camera_entries_saved{0};
+  std::unique_ptr<msensor::RemoteCameraClient> camera;
+  if (record_camera) {
+    // The server's largest camera queue: slack for a slow disk.
+    camera = std::make_unique<msensor::RemoteCameraClient>(address, 8);
+    camera->setFrameCallback([&](const sensors::CameraStreamReply &frame) {
+      recorder.record(frame);
+      ++camera_entries_saved;
+      if (!camera_flow.exchange(true)) {
+        std::cout << "Connected to " << address << "; Receiving camera frames"
+                  << std::endl;
+      }
+    });
+    camera->start();
+  }
+
   while (!g_should_stop.load()) {
     std::this_thread::sleep_for(kIdleSleep);
   }
 
   client.stop();
+  if (camera) {
+    camera->stop();
+  }
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
   std::cout << "Saved entries - LiDAR: " << lidar_entries_saved
-            << ", IMU: " << imu_entries_saved << std::endl;
+            << ", IMU: " << imu_entries_saved;
+  if (camera) {
+    std::cout << ", Camera: " << camera_entries_saved;
+  }
+  std::cout << std::endl;
   std::cout << "Lost entries - LiDAR: " << client.lostScans()
-            << ", IMU: " << client.lostImuSamples() << std::endl;
+            << ", IMU: " << client.lostImuSamples();
+  if (camera) {
+    std::cout << ", Camera: " << camera->lostFrames();
+  }
+  std::cout << std::endl;
   return 0;
 }

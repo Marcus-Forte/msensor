@@ -40,6 +40,9 @@ The config uses per-sensor objects; every key is optional. `sensor_publisher` bu
 | `recording.enable` | `false` | Record the LiDAR and IMU to a `.pbscan` on the sensor host (see [Recorder](#recorder)) |
 | `recording.file` | `""` | Output file; relative paths are relative to the working directory; empty means `scan_<timestamp>.pbscan` |
 | `recording.scan_queue`, `recording.imu_queue` | `256`, `8192` | Scans / IMU samples held while the disk is behind; positive; not limited by the gRPC caps |
+| `recording.camera` | `false` | Record the camera too. Opt-in, because images make the file much larger and an existing setup with a camera and `recording.enable` should not change |
+| `recording.camera_queue` | `16` | Frames held while the disk is behind; positive |
+| `recording.camera_jpeg_quality` | `camera.jpeg_quality` | 0..100, used when raw frames are JPEG-encoded for the recording |
 
 The older `use_sensors.*`, `i2c_bus`, `lidar_device` and `camera_pipeline` keys are still accepted. `config/sim_config.json` enables the four simulators and disables the hardware, for local runs without devices: `sensor_publisher config/sim_config.json`.
 
@@ -92,18 +95,20 @@ A `docker-compose.yml` is provided in the `deployment/` folder next to the Docke
 
 Two ways to store sensory data to a `pbscan` file.
 
-**On the sensor host** (no network in the path): `sensor_publisher` can record the LiDAR and IMU while it serves them, from the `recording` object of its config (`"recording": {"enable": true, "file": "run.pbscan"}`) or with `--record`:
+**On the sensor host** (no network in the path): `sensor_publisher` can record the LiDAR, IMU and (with `recording.camera`) camera while it serves them, from the `recording` object of its config (`"recording": {"enable": true, "file": "run.pbscan"}`) or with `--record`:
 
 ```
 sensor_publisher /config/publisher_config.json --record run.pbscan
 ```
 
-The recorder (`msensor::BusRecorder`, `msensor/recorder/bus_recorder.hh`, CMake target `msensor::bus_recorder`) is one more subscriber of the sensor bus, with its own deep queues (default 256 scans and 8192 IMU samples, set by `recording.scan_queue` / `recording.imu_queue`) and its own writer thread, so a slow disk never slows a driver and gRPC clients are unaffected. Each wake-up writes the queued IMU samples before the queued scans. If a queue overflows, the oldest sample is dropped and counted, and a warning is logged right away (at most once per second per stream). On SIGINT/SIGTERM the publisher stops the server, drains what is queued, closes the file and prints the entries written and dropped per stream. It works with only a LiDAR or only an IMU. A recording of the sim config: `sensor_publisher config/sim_config.json --record /tmp/sim.pbscan`.
+The recorder (`msensor::BusRecorder`, `msensor/recorder/bus_recorder.hh`, CMake target `msensor::bus_recorder`) is one more subscriber of the sensor bus, with its own deep queues (default 256 scans and 8192 IMU samples, set by `recording.scan_queue` / `recording.imu_queue`) and its own writer thread, so a slow disk never slows a driver and gRPC clients are unaffected. Each wake-up writes the queued IMU samples before the queued camera frames and scans. Camera frames that are already JPEG (`camera.encoding: "jpeg"`) are stored as they are; raw ones are encoded on the writer thread. If a queue overflows, the oldest sample is dropped and counted, and a warning is logged right away (at most once per second per stream). On SIGINT/SIGTERM the publisher stops the server, drains what is queued, closes the file and prints the entries written and dropped per stream. It works with whichever of the recorded sensors there are. A recording of the sim config: `sensor_publisher config/sim_config.json --record /tmp/sim.pbscan`.
 
-**Over the network**: use `remote_recorder -a <server> [-o output.pbscan]` (`--address`, `--output`; `-h` lists the options). On exit it prints the saved entries and, next to them, the samples lost to sequence number gaps (see the remote client above).
+**Over the network**: use `remote_recorder -a <server> [-o output.pbscan] [--camera]` (`--address`, `--output`; `-h` lists the options). `--camera` also records the camera stream, storing the received JPEG bytes; a server without a camera is reported once and the LiDAR and IMU are recorded as usual. On exit it prints the saved entries and, next to them, the samples lost to sequence number gaps (see the remote client above).
 Via docker use `docker run --rm -v ./:/app mdnf1992/msensor remote_recorder -a <server>`
 
-Each entry of a `.pbscan` file is a native-endian `uint64` byte count followed by a serialized `sensors::RecordingEntry` (`proto/recording.proto`). `scan_checker -f <file>` counts the entries; `playback_publisher -f <file>` serves them again over gRPC.
+Each entry of a `.pbscan` file is a native-endian `uint64` byte count followed by a serialized `sensors::RecordingEntry` (`proto/recording.proto`). An entry is a scan, an IMU sample or a camera frame (the `CameraStreamReply` as streamed, normally MJPEG, about 12 MB per minute for 640x480 at 10 Hz in a plain scene; much more for larger or busier images). Readers skip kinds they do not know. `scan_checker -f <file>` counts the entries; `playback_publisher -f <file>` serves them again over gRPC, including recorded frames through `CameraService` with their bytes and stamps unchanged (without frames it answers UNAVAILABLE).
+
+Camera stamps come from the sensor host's clock, which need not be the LiDAR's (a Mid360 stamps with its own). Playback is therefore paced by the LiDAR and IMU stamps; a frame keeps its distance from the frame before it but always stays between the scans and IMU samples around it in the file, so it never delays them. Frames recorded before the first scan or IMU sample, or without any, are paced by their own stamps.
 
 ## Benchmark
 

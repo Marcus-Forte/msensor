@@ -55,9 +55,12 @@ int main(int argc, char **argv) {
     std::unique_ptr<msensor::BusRecorder> recorder;
     if (record_file || config.recording.enable) {
       recorder = std::make_unique<msensor::BusRecorder>(
-          bus,
-          msensor::BusRecorderOptions{.scan_queue = config.recording.scan_queue,
-                                      .imu_queue = config.recording.imu_queue});
+          bus, msensor::BusRecorderOptions{
+                   .scan_queue = config.recording.scan_queue,
+                   .imu_queue = config.recording.imu_queue,
+                   .camera_queue = config.recording.camera_queue,
+                   .camera = config.recording.camera,
+                   .jpeg_quality = config.recording.camera_jpeg_quality});
       recorder->start(record_file ? *record_file : config.recording.file);
       std::cout << "Recording to " << recorder->filename() << std::endl;
     }
@@ -75,8 +78,10 @@ int main(int argc, char **argv) {
       std::cout << "Saved recording to " << recorder->filename()
                 << "; entries - LiDAR: " << stats.lidar.written
                 << ", IMU: " << stats.imu.written
+                << ", camera: " << stats.camera.written
                 << "; dropped - LiDAR: " << stats.lidar.dropped
-                << ", IMU: " << stats.imu.dropped << std::endl;
+                << ", IMU: " << stats.imu.dropped
+                << ", camera: " << stats.camera.dropped << std::endl;
     }
   } catch (const std::exception &e) {
     std::cerr << "sensor_publisher: " << e.what() << std::endl;

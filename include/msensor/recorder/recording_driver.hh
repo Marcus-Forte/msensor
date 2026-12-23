@@ -7,20 +7,32 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <thread>
 
 namespace msensor {
 
 /**
- * @brief Replays a recorded sensor file as push-based LiDAR and IMU sources.
+ * @brief Replays a recorded sensor file as push-based LiDAR and IMU sources,
+ * and hands out its camera frames (see RecordingCamera for them as an ICamera).
  *
  * Entries are emitted in file order from a dedicated thread and paced against
  * the recorded timestamps scaled by a speed multiplier:
  *   - speed == 1.0: real time,
  *   - speed > 1.0 : faster than real time,
  *   - speed == 0.0: as fast as the recording can be read (no pacing).
+ * The pacing clock is that of the LiDAR and IMU stamps. The camera may be on
+ * another clock (a sensor host stamps frames with its own, a Mid360 with the
+ * device's), so a frame's stamp is only compared with other frames' stamps: a
+ * frame keeps its distance from the frame before it, within the limits of the
+ * LiDAR/IMU entries around it in the file. It therefore never delays them,
+ * whatever the offset between the clocks. A frame with none before it waits for
+ * its own stamp if that lies between those entries' stamps.
+ * Frames before the first LiDAR/IMU entry, or in a recording without any, are
+ * paced by their own stamps; that first entry then follows at once.
  *
  * When the recording is exhausted isFinished() returns true. Unlike a hardware
  * driver, the driver does not know about the consumer's stream lifetime; the
@@ -44,6 +56,14 @@ public:
   void setScanCallback(ScanCallback callback) override;
   void setImuCallback(ImuCallback callback) override;
 
+  /// Consumer of the recorded camera frames, as stored: the message a
+  /// CameraService streams. Same contract as the callbacks above.
+  using RecordedFrameCallback = std::function<void(sensors::CameraStreamReply)>;
+  void setRecordedFrameCallback(RecordedFrameCallback callback);
+
+  /// True if the recording holds camera frames.
+  bool hasCameraFrames() const noexcept { return has_camera_frames_; }
+
   /// Pause or resume entry emission. Pacing excludes time spent paused.
   void setPaused(bool paused);
   bool isPaused() const;
@@ -64,6 +84,7 @@ private:
   void run(std::stop_token st);
 
   ScanPlayer player_;
+  const bool has_camera_frames_;
   std::atomic<double> speed_;
   std::jthread thread_;
 
@@ -74,6 +95,7 @@ private:
 
   CallbackSlot<Scan3DI> scan_callback_;
   CallbackSlot<IMUData> imu_callback_;
+  CallbackSlot<sensors::CameraStreamReply> camera_callback_;
 
   std::atomic<bool> started_{false};
   std::atomic<bool> finished_{false};

@@ -3,13 +3,17 @@
 #include "lidar.grpc.pb.h"
 #include "msensor/bus/sensor_bus.hh"
 #include "msensor/camera/sim_camera.hh"
+#include "msensor/file/file.hh"
 #include "msensor/imu/sim_imu.hh"
 #include "msensor/interface/CallbackSlot.hh"
 #include "msensor/lidar/sim_lidar.hh"
 #include "msensor/recorder/bus_recorder.hh"
+#include "msensor/recorder/recording_camera.hh"
 #include "msensor/recorder/scan_player.hh"
+#include "msensor/recorder/scan_recorder.hh"
 #include "msensor_server.hh"
 #include "recording.pb.h"
+#include "remote_camera_client.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
 #include <condition_variable>
@@ -743,5 +747,121 @@ TEST(SensorsServerTest, RecordingWhileAClientStreamsFromTheSameBus) {
     }
     EXPECT_EQ(client.lostImuSamples(), 0U);
   }
+  std::filesystem::remove(path);
+}
+
+namespace {
+
+/// A recording with three frames (or none) between IMU samples.
+std::filesystem::path writeCameraRecording(bool frames) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("msensor_grpc_camera_" + std::to_string(::getpid()) +
+                     (frames ? "_on" : "_off") + ".pbscan");
+  msensor::ScanRecorder recorder(std::make_shared<msensor::File>());
+  recorder.start(path.string());
+  for (uint32_t i = 0; i < 3; ++i) {
+    msensor::IMUData imu{};
+    imu.header = {1'000'000'000ULL + i * 100'000'000ULL, i};
+    recorder.record(imu);
+    if (frames) {
+      sensors::CameraStreamReply frame;
+      frame.mutable_header()->set_timestamp(imu.header.timestamp + 1'000'000);
+      // A gap after the first: one frame "lost".
+      frame.mutable_header()->set_sequence_number(i == 0 ? 0 : i + 1);
+      frame.set_encoding(sensors::CameraEncoding::MJPEG);
+      frame.set_image_data("frame " + std::to_string(i));
+      recorder.record(frame);
+    }
+  }
+  return path;
+}
+
+} // namespace
+
+TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
+  const std::string address = "127.0.0.1:50086";
+  const auto path = writeCameraRecording(true);
+  auto driver =
+      std::make_shared<msensor::RecordingSensorDriver>(path, 1.0, true);
+  auto camera = std::make_shared<msensor::RecordingCamera>(driver);
+  msensor::SensorsServer server(
+      {.adc = nullptr, .camera = camera, .imu = driver, .lidar = nullptr},
+      {.listen_address = address});
+  server.start();
+  driver->startSampling(); // paused until the client is there
+
+  msensor::RemoteCameraClient client(address, 8);
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<sensors::CameraStreamReply> got;
+  client.setFrameCallback([&](const sensors::CameraStreamReply &frame) {
+    std::lock_guard lock(m);
+    got.push_back(frame);
+    cv.notify_all();
+  });
+  client.start();
+  // Nothing tells when the server has subscribed the client: give the local
+  // connection ample time before playing.
+  std::this_thread::sleep_for(500ms);
+  driver->setPaused(false);
+  {
+    std::unique_lock lock(m);
+    ASSERT_TRUE(cv.wait_for(lock, 10s, [&] { return got.size() >= 3; }));
+  }
+  client.stop();
+  driver->stopSampling();
+  server.stop();
+
+  ASSERT_EQ(got.size(), 3U);
+  for (uint32_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(got[i].image_data(), "frame " + std::to_string(i));
+    EXPECT_EQ(got[i].header().timestamp(),
+              1'001'000'000ULL + i * 100'000'000ULL);
+    EXPECT_EQ(got[i].header().sequence_number(), i == 0 ? 0 : i + 1);
+    EXPECT_EQ(got[i].encoding(), sensors::CameraEncoding::MJPEG);
+  }
+  EXPECT_EQ(client.lostFrames(), 1U);
+  std::filesystem::remove(path);
+}
+
+TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
+  const std::string address = "127.0.0.1:50087";
+  const auto path = writeCameraRecording(false);
+  auto driver =
+      std::make_shared<msensor::RecordingSensorDriver>(path, 0.0, true);
+  EXPECT_FALSE(driver->hasCameraFrames());
+  msensor::SensorsServer server(
+      {.adc = nullptr, .camera = nullptr, .imu = driver, .lidar = nullptr},
+      {.listen_address = address});
+  server.start();
+
+  auto stub = sensors::CameraService::NewStub(
+      grpc::CreateChannel(address, grpc::InsecureChannelCredentials()));
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + 10s);
+  auto reader = stub->getCameraFrame(&context, {});
+  sensors::CameraStreamReply reply;
+  EXPECT_FALSE(reader->Read(&reply));
+  EXPECT_EQ(reader->Finish().error_code(), grpc::StatusCode::UNAVAILABLE);
+
+  // The remote client says so once and keeps quiet; it stops promptly.
+  std::mutex m;
+  std::vector<std::string> warnings;
+  msensor::log::setSink([&](msensor::log::Level level, std::string_view text) {
+    if (level == msensor::log::Level::warn) {
+      std::lock_guard lock(m);
+      warnings.emplace_back(text);
+    }
+  });
+  {
+    msensor::RemoteCameraClient client(address);
+    client.start();
+    std::this_thread::sleep_for(2500ms);
+    client.stop();
+  }
+  msensor::log::setSink({});
+  ASSERT_EQ(warnings.size(), 1U);
+  EXPECT_NE(warnings[0].find("no camera"), std::string::npos);
+  server.stop();
   std::filesystem::remove(path);
 }
