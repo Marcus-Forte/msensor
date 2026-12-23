@@ -1,25 +1,19 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
-#include <opencv2/core.hpp>
+#include <vector>
 
 #include "msensor/interface/Header.hh"
 
 namespace msensor {
 
-/// How `CameraFrame::mat` is to be interpreted.
-enum class CameraFrameEncoding {
-  /// Decoded pixels (BGR or gray image).
-  Raw,
-  /// An already JPEG-encoded image: `mat` holds the encoded bytes as a
-  /// single-row or single-column CV_8UC1 matrix.
-  Jpeg,
-};
-
+/// One camera image. Drivers deliver it JPEG-encoded, so nothing behind this
+/// interface (bus, server, recordings) needs an image library, and a frame is
+/// encoded once however many clients receive it.
 struct CameraFrame {
   Header header;
-  cv::Mat mat;
-  CameraFrameEncoding encoding = CameraFrameEncoding::Raw;
+  std::vector<std::uint8_t> jpeg; ///< The encoded image.
 };
 
 class ICamera {

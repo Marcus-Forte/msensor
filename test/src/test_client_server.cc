@@ -420,25 +420,15 @@ TEST(SensorsServerTest, ServesASingleSensor) {
   lidar->stopSampling();
 }
 
-TEST(SensorsServerTest, RejectsJpegQualityOutsideZeroToHundred) {
-  EXPECT_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = -1}),
-               std::invalid_argument);
-  EXPECT_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 101}),
-               std::invalid_argument);
-  EXPECT_NO_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 0}));
-  EXPECT_NO_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 100}));
-}
-
 namespace {
 
 /// Serves a SimCamera at the given JPEG quality and returns the size of the
 /// first frame's image_data received over a real stream.
 size_t firstFrameBytes(const std::string &address, int quality) {
-  auto camera = std::make_shared<msensor::SimCamera>();
+  auto camera = std::make_shared<msensor::SimCamera>(quality);
   camera->startSampling();
-  msensor::SensorsServer server(
-      {.camera = camera},
-      {.listen_address = address, .camera_jpeg_quality = quality});
+  msensor::SensorsServer server({.camera = camera},
+                                {.listen_address = address});
   server.start();
 
   auto stub = sensors::CameraService::NewStub(

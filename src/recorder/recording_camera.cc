@@ -1,7 +1,7 @@
 #include "msensor/recorder/recording_camera.hh"
 
-#include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace msensor {
@@ -22,19 +22,12 @@ void RecordingCamera::setFrameCallback(FrameCallback callback) {
   }
   driver_->setRecordedFrameCallback([callback = std::move(callback)](
                                         sensors::CameraStreamReply reply) {
-    std::string &bytes = *reply.mutable_image_data();
+    const std::string &bytes = reply.image_data();
     if (reply.encoding() != sensors::CameraEncoding::MJPEG || bytes.empty()) {
       return;
     }
-    CameraFrame frame;
-    frame.header = {reply.header().timestamp(),
-                    reply.header().sequence_number()};
-    frame.encoding = CameraFrameEncoding::Jpeg;
-    // The frame outlives the message: copy the bytes into the Mat.
-    frame.mat =
-        cv::Mat(1, static_cast<int>(bytes.size()), CV_8UC1, bytes.data())
-            .clone();
-    callback(std::move(frame));
+    callback({{reply.header().timestamp(), reply.header().sequence_number()},
+              {bytes.begin(), bytes.end()}});
   });
 }
 

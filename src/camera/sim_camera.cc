@@ -1,35 +1,17 @@
 #include "msensor/camera/sim_camera.hh"
-#include "msensor/timing/timing.hh"
+
 #include <chrono>
+
+#include "msensor/camera/jpeg.hh"
+#include "msensor/timing/timing.hh"
 
 namespace msensor {
 
 namespace {
 constexpr auto kPeriod = std::chrono::milliseconds(33); // ~30 FPS
-}
 
-void SimCamera::startSampling() {
-  sampler_.startPeriodic(kPeriod, [this] {
-    // No consumer: produce nothing, so sequence numbers stay unconsumed.
-    if (callback_.hasCallback()) {
-      CameraFrame frame;
-      frame.mat = image_.clone();
-      frame.header = {timing::getNowNs(), sequence_number_++};
-      callback_.emit(std::move(frame));
-    }
-  });
-}
-
-void SimCamera::stopSampling() {
-  sampler_.stop();
-}
-
-void SimCamera::setFrameCallback(FrameCallback callback) {
-  callback_.setCallback(std::move(callback));
-}
-
-cv::Mat SimCamera::makeImage() {
-  // A simple synthetic image (a gradient).
+/// A simple synthetic image (a gradient).
+cv::Mat makeImage() {
   constexpr int width = 640;
   constexpr int height = 480;
   constexpr int factor = 256;
@@ -42,6 +24,27 @@ cv::Mat SimCamera::makeImage() {
     }
   }
   return image;
+}
+} // namespace
+
+SimCamera::SimCamera(int jpeg_quality)
+    : jpeg_(encodeJpeg(makeImage(), checkedJpegQuality(jpeg_quality))) {}
+
+void SimCamera::startSampling() {
+  sampler_.startPeriodic(kPeriod, [this] {
+    // No consumer: produce nothing, so sequence numbers stay unconsumed.
+    if (callback_.hasCallback()) {
+      callback_.emit({{timing::getNowNs(), sequence_number_++}, jpeg_});
+    }
+  });
+}
+
+void SimCamera::stopSampling() {
+  sampler_.stop();
+}
+
+void SimCamera::setFrameCallback(FrameCallback callback) {
+  callback_.setCallback(std::move(callback));
 }
 
 bool SimCamera::isOpened() const { return true; }

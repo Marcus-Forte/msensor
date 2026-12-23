@@ -28,7 +28,7 @@ public:
         "libcamerasrc ! "
         "video/x-raw,format=BGR,width=1536,height=864,framerate=10/1 ! "
         "videoconvert ! appsink max-buffers=1 drop=true sync=false";
-    int jpeg_quality = 85; ///< 0..100, used when raw frames are encoded
+    int jpeg_quality = 85; ///< 0..100, for raw and simulated frames
   } camera;
 
   struct Mid360Config {

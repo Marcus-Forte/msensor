@@ -23,8 +23,6 @@ std::vector<uint32_t> firstCameraSequenceNumbers(size_t count) {
   camera.setFrameCallback([&](msensor::CameraFrame frame) {
     std::lock_guard lock(m);
     if (seqs.size() < count) {
-      EXPECT_EQ(frame.mat.cols, 640);
-      EXPECT_EQ(frame.mat.rows, 480);
       seqs.push_back(frame.header.sequence_number);
     }
     cv.notify_all();
@@ -97,8 +95,9 @@ TEST(SimCamera, FramesAreIndependentCopies) {
   }
   camera.setFrameCallback({});
   camera.stopSampling();
-  EXPECT_NE(frames[0].mat.data, frames[1].mat.data);
-  EXPECT_EQ(cv::norm(frames[0].mat, frames[1].mat, cv::NORM_INF), 0.0);
+  EXPECT_FALSE(frames[0].jpeg.empty());
+  EXPECT_NE(frames[0].jpeg.data(), frames[1].jpeg.data());
+  EXPECT_EQ(frames[0].jpeg, frames[1].jpeg);
 }
 
 TEST(SimLidar, NoScansProducedWithoutConsumer) {

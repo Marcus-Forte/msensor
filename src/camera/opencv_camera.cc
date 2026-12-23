@@ -1,24 +1,29 @@
 #include "msensor/camera/opencv_camera.hh"
-#include "msensor/timing/timing.hh"
-
-#include <opencv2/videoio.hpp>
 
 #include <chrono>
-#include <thread>
+
+#include "msensor/camera/jpeg.hh"
+#include "msensor/log/log.hh"
+#include "msensor/timing/timing.hh"
 
 namespace msensor {
 
 namespace {
 constexpr auto kFailBackoff = std::chrono::milliseconds(100);
-}
 
-OpenCvCamera::OpenCvCamera(std::string &&pipeline, CameraFrameEncoding encoding)
-    : encoding_(encoding) {
+OpenCvCameraOptions checked(OpenCvCameraOptions options) {
+  checkedJpegQuality(options.jpeg_quality);
+  return options;
+}
+} // namespace
+
+OpenCvCamera::OpenCvCamera(std::string &&pipeline, OpenCvCameraOptions options)
+    : options_(checked(options)) {
   m_capture.open(pipeline, cv::CAP_GSTREAMER);
 }
 
-OpenCvCamera::OpenCvCamera(int device_id, CameraFrameEncoding encoding)
-    : encoding_(encoding) {
+OpenCvCamera::OpenCvCamera(int device_id, OpenCvCameraOptions options)
+    : options_(checked(options)) {
   m_capture.open(device_id);
 }
 
@@ -36,11 +41,13 @@ void OpenCvCamera::startSampling() {
       return ok ? std::chrono::nanoseconds::zero() : kFailBackoff;
     }
     CameraFrame frame;
-    if (capture(frame)) {
-      callback_.emit(std::move(frame));
-      return std::chrono::nanoseconds::zero();
+    if (!capture(frame)) {
+      return kFailBackoff;
     }
-    return kFailBackoff;
+    if (!frame.jpeg.empty()) {
+      callback_.emit(std::move(frame));
+    }
+    return std::chrono::nanoseconds::zero();
   });
 }
 
@@ -56,12 +63,22 @@ bool OpenCvCamera::capture(CameraFrame &frame) {
   if (!isOpened()) {
     return false;
   }
-  bool success = m_capture.read(frame.mat);
-  if (success) {
-    frame.encoding = encoding_;
-    frame.header = {timing::getNowNs(), sequence_number_++};
+  cv::Mat image;
+  if (!m_capture.read(image)) {
+    return false;
   }
-  return success;
+  // Stamp before encoding, which takes several milliseconds.
+  frame.header = {timing::getNowNs(), sequence_number_++};
+  frame.jpeg = options_.jpeg_source ? copyJpeg(image)
+                                    : encodeJpeg(image, options_.jpeg_quality);
+  const bool failed = frame.jpeg.empty();
+  if (failed && !encode_failed_) {
+    log::error("Camera: cannot encode a {}x{} frame (OpenCV type {}); skipping "
+               "frames until one can be.",
+               image.cols, image.rows, image.type());
+  }
+  encode_failed_ = failed;
+  return true;
 }
 
 bool OpenCvCamera::isOpened() const { return m_capture.isOpened(); }

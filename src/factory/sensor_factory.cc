@@ -108,15 +108,15 @@ Sensors makeSensors(const Config &config) {
     if (config.camera.enable) {
       log::warn("sim.camera overrides the enabled camera.");
     }
-    auto sim = std::make_shared<SimCamera>();
+    auto sim = std::make_shared<SimCamera>(config.camera.jpeg_quality);
     sim->startSampling();
     sensors.camera = sim;
   } else if (config.camera.enable) {
     log::info("Using camera pipeline: {}", config.camera.pipeline);
     auto camera = std::make_shared<OpenCvCamera>(
         std::string(config.camera.pipeline),
-        config.camera.encoding == "jpeg" ? CameraFrameEncoding::Jpeg
-                                         : CameraFrameEncoding::Raw);
+        OpenCvCameraOptions{.jpeg_source = config.camera.encoding == "jpeg",
+                            .jpeg_quality = config.camera.jpeg_quality});
     camera->startSampling();
     sensors.camera = camera;
   }

@@ -36,7 +36,9 @@
 #include <utility>
 #include <vector>
 
-#include "msensor/conversions/conversions.hh"
+#include "msensor/camera/jpeg.hh"
+#include "msensor/conversions/camera_conversions.hh"
+#include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/file/file.hh"
 #include "msensor/log/log.hh"
 #include "msensor/interface/CallbackSlot.hh"
@@ -45,7 +47,7 @@
 #include "msensor/recorder/scan_recorder.hh"
 #include "msensor_server.hh"
 #include "recording.pb.h"
-#include <opencv2/imgcodecs.hpp>
+#include <opencv2/core.hpp>
 #include "sensors_remote_client.hh"
 
 namespace {
@@ -612,8 +614,8 @@ PassResult grpcImuPingPong(GrpcRig &rig,
 }
 
 // ---------------------------------------------------------------------------
-// Camera conversion: raw frame (JPEG-encoded on conversion) vs. a frame that
-// is already JPEG (passed through).
+// Camera: a frame from pixels (JPEG-encoded by the driver, then converted) vs.
+// the conversion alone.
 
 /// Deterministic 1536x864 BGR image: gradient plus fixed-seed noise.
 cv::Mat makeSyntheticImage() {
@@ -636,13 +638,15 @@ cv::Mat makeSyntheticImage() {
   return image;
 }
 
-PassResult cameraToProto(const msensor::CameraFrame &frame, int repeat) {
+/// `makeFrame()` is timed too.
+PassResult cameraToProto(const std::function<msensor::CameraFrame()> &makeFrame,
+                         int repeat) {
   PassResult r;
   Hasher hs;
   sensors::CameraStreamReply msg;
   const auto t0 = Clock::now();
   for (int i = 0; i < repeat; ++i) {
-    msensor::toProtobuf(frame, msg);
+    msensor::toProtobuf(makeFrame(), msg);
     hs.bytes(msg.image_data().data(), msg.image_data().size());
     hs.word(msg.width());
     hs.word(msg.height());
@@ -727,21 +731,17 @@ int main(int argc, char **argv) {
   }
 
   {
-    msensor::CameraFrame raw;
-    raw.header = {1, 1};
-    raw.mat = makeSyntheticImage();
-    msensor::CameraFrame jpeg;
-    jpeg.header = {1, 1};
-    jpeg.encoding = msensor::CameraFrameEncoding::Jpeg;
-    std::vector<uchar> bytes;
-    cv::imencode(".jpg", raw.mat, bytes, {cv::IMWRITE_JPEG_QUALITY, 85});
-    jpeg.mat = cv::Mat(1, static_cast<int>(bytes.size()), CV_8UC1,
-                       bytes.data())
-                   .clone();
-    runRow("camera_to_proto_raw[synthetic 1536x864]",
-           [&] { return cameraToProto(raw, 20); });
+    const cv::Mat image = makeSyntheticImage();
+    const msensor::CameraFrame jpeg{{1, 1}, msensor::encodeJpeg(image, 85)};
+    runRow("camera_to_proto_raw[synthetic 1536x864]", [&] {
+      return cameraToProto(
+          [&] {
+            return msensor::CameraFrame{{1, 1}, msensor::encodeJpeg(image, 85)};
+          },
+          20);
+    });
     runRow("camera_to_proto_jpeg[synthetic 1536x864]",
-           [&] { return cameraToProto(jpeg, 200); });
+           [&] { return cameraToProto([&] { return jpeg; }, 200); });
   }
 
   int port = 50061;

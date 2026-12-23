@@ -20,15 +20,11 @@ namespace msensor {
  */
 class CameraServiceImpl : public sensors::CameraService::CallbackService {
 public:
-  /// @param jpeg_quality JPEG quality [0-100] used when raw frames are encoded.
-  /// Throws std::invalid_argument if it is outside that range.
-  explicit CameraServiceImpl(std::shared_ptr<msensor::ICamera> camera,
-                             int jpeg_quality = 85);
+  explicit CameraServiceImpl(std::shared_ptr<msensor::ICamera> camera);
 
   /// Serves the camera topic of a shared bus to at most `max_clients` clients
-  /// at once. Throws std::invalid_argument like the constructor above.
-  CameraServiceImpl(std::shared_ptr<SensorBus> bus, int jpeg_quality,
-                    size_t max_clients);
+  /// at once.
+  CameraServiceImpl(std::shared_ptr<SensorBus> bus, size_t max_clients);
 
   grpc::ServerWriteReactor<sensors::CameraStreamReply> *
   getCameraFrame(grpc::CallbackServerContext *context,
@@ -36,7 +32,6 @@ public:
 
 private:
   std::shared_ptr<SensorBus> bus_;
-  int jpeg_quality_;
   ClientLimit limit_;
 };
 

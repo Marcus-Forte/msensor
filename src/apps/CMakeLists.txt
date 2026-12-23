@@ -9,7 +9,7 @@ target_link_libraries(remote_recorder msensor::msensor)
 
 # Replays a recorded .pbscan over gRPC as a sensor source.
 add_executable(playback_publisher playback_publisher.cc)
-target_link_libraries(playback_publisher msensor::msensor msensor::recording_camera)
+target_link_libraries(playback_publisher msensor::msensor)
 
 include(GNUInstallDirs)
 set(msensor_install_targets

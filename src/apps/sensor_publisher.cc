@@ -30,9 +30,7 @@ int main(int argc, char **argv) {
     std::cout << "Loading config from: " << config_path << std::endl;
     const msensor::Config config = msensor::Config::fromFile(config_path);
 
-    msensor::SensorsServer server(
-        msensor::makeSensors(config),
-        {.camera_jpeg_quality = config.camera.jpeg_quality});
+    msensor::SensorsServer server(msensor::makeSensors(config));
     server.start();
     // Serve until SIGINT/SIGTERM, then shut down and return so the driver
     // destructors run.

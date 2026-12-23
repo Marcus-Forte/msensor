@@ -18,8 +18,7 @@ SensorsServer::SensorsServer(ServerOptions options,
     : bus_(bus ? std::move(bus) : std::make_shared<SensorBus>(Sensors{})),
       lidar_service_(bus_, options.max_clients_per_stream),
       imu_service_(bus_, options.max_clients_per_stream),
-      camera_service_(bus_, options.camera_jpeg_quality,
-                      options.max_clients_per_stream),
+      camera_service_(bus_, options.max_clients_per_stream),
       listen_address_(std::move(options.listen_address)) {}
 
 void SensorsServer::start() {
