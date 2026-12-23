@@ -72,7 +72,7 @@
       "output": { "outputOnFailure": true },
       "filter": {
         "exclude": {
-          "name": "^(TestClientServer|ClientServerContent|SensorsServerTest)\\.|^CameraConversion\\.ConcurrentEncodesKeepTheirOwnImages$"
+          "name": "^(TestClientServer|ClientServerContent|SensorsServerTest)\\."
         }
       }
     }

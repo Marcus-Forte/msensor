@@ -7,7 +7,6 @@
 #include "msensor/imu/sim_imu.hh"
 #include "msensor/interface/CallbackSlot.hh"
 #include "msensor/lidar/sim_lidar.hh"
-#include "msensor/recorder/bus_recorder.hh"
 #include "msensor/recorder/recording_camera.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "msensor/recorder/scan_recorder.hh"
@@ -395,11 +394,11 @@ TEST(SensorsServerTest, StartThrowsWhenTheAddressCannotBeBound) {
   server.stop(); // still safe
 }
 
-TEST(SensorsServerTest, LegacyPositionalConstructorServesLikeTheSensorsOne) {
+TEST(SensorsServerTest, ServesASingleSensor) {
   const std::string address = "127.0.0.1:50074";
   auto lidar = std::make_shared<msensor::SimLidar>(true);
   lidar->startSampling();
-  msensor::SensorsServer server(nullptr, nullptr, nullptr, lidar, address);
+  msensor::SensorsServer server({.lidar = lidar}, {.listen_address = address});
   server.start();
   msensor::SensorsRemoteClient client(address);
 
@@ -421,25 +420,15 @@ TEST(SensorsServerTest, LegacyPositionalConstructorServesLikeTheSensorsOne) {
   lidar->stopSampling();
 }
 
-TEST(SensorsServerTest, RejectsJpegQualityOutsideZeroToHundred) {
-  EXPECT_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = -1}),
-               std::invalid_argument);
-  EXPECT_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 101}),
-               std::invalid_argument);
-  EXPECT_NO_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 0}));
-  EXPECT_NO_THROW(msensor::SensorsServer({}, {.camera_jpeg_quality = 100}));
-}
-
 namespace {
 
 /// Serves a SimCamera at the given JPEG quality and returns the size of the
 /// first frame's image_data received over a real stream.
 size_t firstFrameBytes(const std::string &address, int quality) {
-  auto camera = std::make_shared<msensor::SimCamera>();
+  auto camera = std::make_shared<msensor::SimCamera>(quality);
   camera->startSampling();
-  msensor::SensorsServer server(
-      {.camera = camera},
-      {.listen_address = address, .camera_jpeg_quality = quality});
+  msensor::SensorsServer server({.camera = camera},
+                                {.listen_address = address});
   server.start();
 
   auto stub = sensors::CameraService::NewStub(
@@ -669,87 +658,6 @@ TEST(SensorsServerTest, ClientReportsLinkAndSampleAges) {
   client.stop();
 }
 
-// A recorder on the sensor host and a gRPC client read the same bus at once;
-// the recording is complete and in order whatever the client does.
-TEST(SensorsServerTest, RecordingWhileAClientStreamsFromTheSameBus) {
-  const std::string address = "127.0.0.1:50084";
-  constexpr uint32_t kImu = 600;
-  constexpr uint32_t kScansEvery = 20;
-  auto feed = std::make_shared<FeedSensor>();
-  auto bus = std::make_shared<msensor::SensorBus>(
-      msensor::Sensors{.imu = feed, .lidar = feed});
-  const auto path = std::filesystem::temp_directory_path() /
-                    ("msensor_record_while_streaming_" +
-                     std::to_string(::getpid()) + ".pbscan");
-
-  msensor::BusRecorder recorder(bus);
-  recorder.start(path.string());
-  msensor::SensorsServer server({.listen_address = address}, bus);
-  server.start();
-
-  msensor::SensorsRemoteClient client(
-      address, {.scan_queue_size = 64, .imu_queue_size = 1000});
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<uint32_t> client_imus;
-  client.setImuCallback([&](const msensor::IMUData &imu) {
-    std::lock_guard lock(m);
-    client_imus.push_back(imu.header.sequence_number);
-    cv.notify_all();
-  });
-  client.start();
-
-  for (uint32_t i = 0; i < kImu; ++i) {
-    msensor::IMUData imu{};
-    imu.header = {1'000'000'000ULL + i, i};
-    feed->push(imu);
-    if (i % kScansEvery == 0) {
-      feed->push(makeScan(i / kScansEvery, 50));
-    }
-    std::this_thread::sleep_for(500us);
-  }
-  {
-    std::unique_lock lock(m);
-    ASSERT_TRUE(cv.wait_for(lock, 10s, [&] {
-      return !client_imus.empty() && client_imus.back() == kImu - 1;
-    }));
-  }
-  client.stop();
-  server.stop();
-  const auto stats = recorder.stop();
-
-  EXPECT_EQ(stats.imu.written, kImu);
-  EXPECT_EQ(stats.lidar.written, kImu / kScansEvery);
-  EXPECT_EQ(stats.imu.dropped + stats.lidar.dropped, 0U);
-
-  size_t imus = 0, scans = 0;
-  {
-    msensor::ScanPlayer player(path);
-    while (player.next()) {
-      const auto &entry = player.getLastEntry();
-      if (entry.has_imu()) {
-        ASSERT_EQ(entry.imu().header().sequence_number(), imus);
-        ++imus;
-      } else if (entry.has_scan()) {
-        ASSERT_EQ(entry.scan().header().sequence_number(), scans);
-        ++scans;
-      }
-    }
-  }
-  EXPECT_EQ(imus, kImu);
-  EXPECT_EQ(scans, kImu / kScansEvery);
-  {
-    // The client got an in-order, gap-free tail of the same samples.
-    std::lock_guard lock(m);
-    ASSERT_FALSE(client_imus.empty());
-    for (size_t i = 1; i < client_imus.size(); ++i) {
-      ASSERT_EQ(client_imus[i], client_imus[i - 1] + 1);
-    }
-    EXPECT_EQ(client.lostImuSamples(), 0U);
-  }
-  std::filesystem::remove(path);
-}
-
 namespace {
 
 /// A recording with three frames (or none) between IMU samples.
@@ -785,7 +693,7 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
       std::make_shared<msensor::RecordingSensorDriver>(path, 1.0, true);
   auto camera = std::make_shared<msensor::RecordingCamera>(driver);
   msensor::SensorsServer server(
-      {.adc = nullptr, .camera = camera, .imu = driver, .lidar = nullptr},
+      {.camera = camera, .imu = driver, .lidar = nullptr},
       {.listen_address = address});
   server.start();
   driver->startSampling(); // paused until the client is there
@@ -831,7 +739,7 @@ TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
       std::make_shared<msensor::RecordingSensorDriver>(path, 0.0, true);
   EXPECT_FALSE(driver->hasCameraFrames());
   msensor::SensorsServer server(
-      {.adc = nullptr, .camera = nullptr, .imu = driver, .lidar = nullptr},
+      {.camera = nullptr, .imu = driver, .lidar = nullptr},
       {.listen_address = address});
   server.start();
 

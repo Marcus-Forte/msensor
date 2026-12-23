@@ -3,11 +3,9 @@
   "rplidar": { "enable": false },
   "camera": { "enable": false },
   "mid360": { "enable": false },
-  "ads1115": { "enable": false },
   "sim": {
     "lidar": true,
     "imu": true,
-    "camera": true,
-    "adc": true
+    "camera": true
   }
 }

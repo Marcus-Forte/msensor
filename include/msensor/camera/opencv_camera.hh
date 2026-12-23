@@ -1,20 +1,33 @@
 #pragma once
 
+#include <cstdint>
+#include <opencv2/videoio.hpp>
 #include <string>
 
 #include "msensor/interface/CallbackSlot.hh"
-#include "msensor/interface/SamplingThread.hh"
 #include "msensor/interface/ICamera.hh"
-#include <opencv2/videoio.hpp>
+#include "msensor/interface/SamplingThread.hh"
 
 namespace msensor {
+
+struct OpenCvCameraOptions {
+  /// The source already delivers encoded JPEG (e.g. a camera's native MJPEG, or
+  /// a pipeline ending in `... ! jpegenc ! appsink`): OpenCV's GStreamer
+  /// backend then returns the encoded buffer as a 1xN CV_8UC1 matrix, whose
+  /// bytes are passed on without decoding or re-encoding.
+  bool jpeg_source = false;
+  /// JPEG quality [0-100] for a source that delivers pixels.
+  int jpeg_quality = 85;
+};
 
 /**
  * @brief OpenCV-based camera implementation using cv::VideoCapture.
  *
  * Wraps OpenCV's VideoCapture API to provide a consistent camera interface.
  * Supports standard USB cameras, built-in webcams, and other video sources
- * accessible through OpenCV's video I/O module.
+ * accessible through OpenCV's video I/O module. Frames are encoded on the
+ * capture thread, and only while there is a consumer. A frame that cannot be
+ * encoded is skipped, which leaves a gap in the sequence numbers.
  */
 class OpenCvCamera : public ICamera {
 public:
@@ -23,24 +36,21 @@ public:
    *
    * @param device_id Camera device index (0 for default camera, 1 for second,
    * etc.) or video file path. Passed directly to cv::VideoCapture::open().
-   * @param encoding What the capture delivers (see CameraFrameEncoding).
+   * @param options Throws std::invalid_argument if jpeg_quality is outside
+   * [0, 100].
    */
-  explicit OpenCvCamera(
-      int device_id, CameraFrameEncoding encoding = CameraFrameEncoding::Raw);
+  explicit OpenCvCamera(int device_id, OpenCvCameraOptions options = {});
 
   /**
    * @brief Construct a new OpenCV Camera object.
    *
    * @param pipeline GStreamer pipeline string for advanced camera
    * configurations.
-   * @param encoding What the pipeline delivers. Use Jpeg for pipelines that
-   * end in already-encoded JPEG (e.g. a camera's native MJPEG, or
-   * `... ! jpegenc ! appsink`): OpenCV's GStreamer backend then returns the
-   * encoded buffer as a 1xN CV_8UC1 matrix.
+   * @param options Throws std::invalid_argument if jpeg_quality is outside
+   * [0, 100].
    */
-  explicit OpenCvCamera(
-      std::string &&pipeline,
-      CameraFrameEncoding encoding = CameraFrameEncoding::Raw);
+  explicit OpenCvCamera(std::string &&pipeline,
+                        OpenCvCameraOptions options = {});
 
   /**
    * @brief Destroy the OpenCV Camera object.
@@ -71,12 +81,15 @@ public:
   void release() override;
 
 private:
-  /// Capture a single frame. Returns false on error or if not opened.
+  /// Capture and encode a single frame. Returns false if none can be read;
+  /// frame.jpeg stays empty if it cannot be encoded.
   bool capture(CameraFrame &frame);
 
-  const CameraFrameEncoding encoding_;
+  const OpenCvCameraOptions options_;
   cv::VideoCapture m_capture; ///< OpenCV video capture object.
-  uint32_t sequence_number_ = 0; ///< Capture thread only.
+  // Capture thread only.
+  uint32_t sequence_number_ = 0;
+  bool encode_failed_ = false; ///< The last frame could not be encoded.
   CallbackSlot<CameraFrame> callback_;
   SamplingThread sampler_; // last: joined before the members above are destroyed
 };

@@ -36,4 +36,4 @@ CMD []
 # One can use `scratch` as a base and manually call the copied `ld` binary.
 # RUN chmod +x /app/lib/ld-linux-aarch64.so.1
 # FROM scratch AS runtime
-# CMD ["/usr/local/lib/ld-linux-aarch64.so.1", "--library-path=/usr/local/lib", "/usr/local/bin/sim_publisher"]
+# CMD ["/usr/local/lib/ld-linux-aarch64.so.1", "--library-path=/usr/local/lib", "/usr/local/bin/sensor_publisher"]

@@ -464,11 +464,9 @@ TEST(RecordingCamera, DeliversTheRecordedBytesAsJpegFrames) {
   driver->stopSampling();
 
   ASSERT_EQ(frames.size(), 2U);
-  EXPECT_EQ(frames[0].encoding, msensor::CameraFrameEncoding::Jpeg);
   EXPECT_EQ(frames[0].header.timestamp, 55U);
   EXPECT_EQ(frames[0].header.sequence_number, 3U);
-  EXPECT_EQ(std::string(reinterpret_cast<const char *>(frames[0].mat.data),
-                        frames[0].mat.total()),
+  EXPECT_EQ(std::string(frames[0].jpeg.begin(), frames[0].jpeg.end()),
             "jpeg bytes 3");
   EXPECT_EQ(frames[1].header.sequence_number, 5U);
 }

@@ -17,9 +17,3 @@ class RecordingEntry(_message.Message):
     imu: _imu_pb2.IMUData
     camera: _camera_pb2.CameraStreamReply
     def __init__(self, scan: _Optional[_Union[_lidar_pb2.PointCloud3, _Mapping]] = ..., imu: _Optional[_Union[_imu_pb2.IMUData, _Mapping]] = ..., camera: _Optional[_Union[_camera_pb2.CameraStreamReply, _Mapping]] = ...) -> None: ...
-
-class saveFileRequest(_message.Message):
-    __slots__ = ("filename",)
-    FILENAME_FIELD_NUMBER: _ClassVar[int]
-    filename: str
-    def __init__(self, filename: _Optional[str] = ...) -> None: ...

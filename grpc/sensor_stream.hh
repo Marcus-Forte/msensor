@@ -29,7 +29,7 @@ struct QueueLimits {
 inline constexpr QueueLimits kImuQueueLimits{200, 4000};
 /// LiDAR: a Mid360 scan of 9600 points is roughly 150 KiB in memory.
 inline constexpr QueueLimits kLidarQueueLimits{1, 64};
-/// Camera: raw frames are several MB.
+/// Camera: latest wins; a viewer has no use for old frames.
 inline constexpr QueueLimits kCameraQueueLimits{1, 8};
 
 /// Depth granted for a requested `max_queued_samples`: 0 gives the default,

@@ -1,13 +1,13 @@
-#include "msensor/conversions/conversions.hh"
+#include "msensor/conversions/camera_conversions.hh"
+#include "msensor/conversions/lidar_imu_conversions.hh"
 
 #include <gtest/gtest.h>
-#include <opencv2/imgcodecs.hpp>
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <random>
-#include <thread>
+#include <string>
 #include <vector>
 
 namespace {
@@ -165,113 +165,35 @@ TEST(ImuConversion, RoundTripIsExact) {
 }
 
 namespace {
-msensor::CameraFrame makeFrame(int width, int height, uint32_t seq) {
-  msensor::CameraFrame frame;
-  frame.header = {1000U + seq, seq};
-  frame.mat.create(height, width, CV_8UC3);
-  for (int y = 0; y < height; ++y) {
-    for (int x = 0; x < width; ++x) {
-      frame.mat.at<cv::Vec3b>(y, x) =
-          cv::Vec3b(static_cast<uchar>(x * 4), static_cast<uchar>(y * 4),
-                    static_cast<uchar>(seq));
-    }
-  }
-  return frame;
+/// The smallest JPEG header with a frame size: SOI, an APP0 segment and SOF0.
+std::vector<uint8_t> jpegHeader(uint16_t width, uint16_t height) {
+  const auto hi = [](uint16_t v) { return static_cast<uint8_t>(v >> 8); };
+  const auto lo = [](uint16_t v) { return static_cast<uint8_t>(v & 0xFF); };
+  return {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 'x', 'y',
+          0xFF, 0xC0, 0x00, 0x0B, 0x08,
+          hi(height), lo(height), hi(width), lo(width),
+          0x01, 0x01, 0x11, 0x00};
+}
+
+msensor::CameraFrame jpegFrame(std::vector<uint8_t> bytes, uint32_t seq) {
+  return {{2000U + seq, seq}, std::move(bytes)};
 }
 } // namespace
 
-TEST(CameraConversion, EncodesJpegWithHeaderAndSize) {
-  const auto frame = makeFrame(64, 48, 3);
-  sensors::CameraStreamReply reply;
-  msensor::toProtobuf(frame, reply);
-  EXPECT_EQ(reply.encoding(), sensors::CameraEncoding::MJPEG);
-  EXPECT_EQ(reply.width(), 64U);
-  EXPECT_EQ(reply.height(), 48U);
-  EXPECT_EQ(reply.header().timestamp(), frame.header.timestamp);
-  EXPECT_EQ(reply.header().sequence_number(), 3U);
-  const std::vector<uchar> bytes(reply.image_data().begin(),
-                                 reply.image_data().end());
-  const cv::Mat decoded = cv::imdecode(bytes, cv::IMREAD_COLOR);
-  ASSERT_FALSE(decoded.empty());
-  EXPECT_EQ(decoded.cols, 64);
-  EXPECT_EQ(decoded.rows, 48);
-}
-
-TEST(CameraConversion, EmptyFrameSendsNoStaleImage) {
-  sensors::CameraStreamReply reply;
-  msensor::toProtobuf(makeFrame(32, 16, 1), reply);
-  ASSERT_FALSE(reply.image_data().empty());
-
-  msensor::CameraFrame empty;
-  empty.header = {5, 9};
-  msensor::toProtobuf(empty, reply);
-  EXPECT_EQ(reply.encoding(), sensors::CameraEncoding::UNKNOWN);
-  EXPECT_TRUE(reply.image_data().empty());
-  EXPECT_EQ(reply.header().sequence_number(), 9U);
-}
-
-namespace {
-std::vector<uchar> encodeJpeg(const cv::Mat &image) {
-  std::vector<uchar> bytes;
-  EXPECT_TRUE(cv::imencode(".jpg", image, bytes));
-  return bytes;
-}
-
-msensor::CameraFrame jpegFrame(const std::vector<uchar> &bytes, uint32_t seq) {
-  msensor::CameraFrame frame;
-  frame.header = {2000U + seq, seq};
-  frame.encoding = msensor::CameraFrameEncoding::Jpeg;
-  frame.mat = cv::Mat(1, static_cast<int>(bytes.size()), CV_8UC1,
-                      const_cast<uchar *>(bytes.data()))
-                  .clone();
-  return frame;
-}
-} // namespace
-
-TEST(CameraConversion, JpegFramePassesThroughUnchanged) {
-  const auto bytes = encodeJpeg(makeFrame(96, 40, 2).mat);
+TEST(CameraConversion, JpegBytesPassThroughUnchangedWithTheirSize) {
+  const auto bytes = jpegHeader(1536, 864);
   sensors::CameraStreamReply reply;
   msensor::toProtobuf(jpegFrame(bytes, 7), reply);
   EXPECT_EQ(reply.encoding(), sensors::CameraEncoding::MJPEG);
-  EXPECT_EQ(reply.width(), 96U);
-  EXPECT_EQ(reply.height(), 40U);
+  EXPECT_EQ(reply.width(), 1536U);
+  EXPECT_EQ(reply.height(), 864U);
   EXPECT_EQ(reply.header().timestamp(), 2007U);
   EXPECT_EQ(reply.header().sequence_number(), 7U);
-  EXPECT_EQ(reply.image_data(),
-            std::string(bytes.begin(), bytes.end()));
-}
-
-TEST(CameraConversion, JpegColumnMatrixPassesThrough) {
-  const auto bytes = encodeJpeg(makeFrame(48, 80, 2).mat);
-  auto frame = jpegFrame(bytes, 1);
-  frame.mat = frame.mat.reshape(1, static_cast<int>(bytes.size())); // Nx1
-  sensors::CameraStreamReply reply;
-  msensor::toProtobuf(frame, reply);
   EXPECT_EQ(reply.image_data(), std::string(bytes.begin(), bytes.end()));
-  EXPECT_EQ(reply.width(), 48U);
-  EXPECT_EQ(reply.height(), 80U);
-}
-
-TEST(CameraConversion, NonContinuousJpegMatrixIsGatheredInOrder) {
-  const auto bytes = encodeJpeg(makeFrame(64, 32, 2).mat);
-  // Store the bytes as a column of a wider matrix: not continuous.
-  cv::Mat wide(static_cast<int>(bytes.size()), 3, CV_8UC1, cv::Scalar(0xAA));
-  cv::Mat(static_cast<int>(bytes.size()), 1, CV_8UC1,
-          const_cast<uchar *>(bytes.data()))
-      .copyTo(wide.col(1));
-  msensor::CameraFrame frame;
-  frame.encoding = msensor::CameraFrameEncoding::Jpeg;
-  frame.mat = wide.col(1);
-  ASSERT_FALSE(frame.mat.isContinuous());
-  sensors::CameraStreamReply reply;
-  msensor::toProtobuf(frame, reply);
-  EXPECT_EQ(reply.image_data(), std::string(bytes.begin(), bytes.end()));
-  EXPECT_EQ(reply.width(), 64U);
-  EXPECT_EQ(reply.height(), 32U);
 }
 
 TEST(CameraConversion, InvalidJpegBytesPassThroughWithoutSize) {
-  const std::vector<std::vector<uchar>> cases = {
+  const std::vector<std::vector<uint8_t>> cases = {
       {0x00},
       {0xFF, 0xD8},                          // SOI only
       {0xFF, 0xD8, 0xFF},                    // truncated marker
@@ -292,48 +214,14 @@ TEST(CameraConversion, InvalidJpegBytesPassThroughWithoutSize) {
   }
 }
 
-TEST(CameraConversion, EmptyJpegFrameSendsNoImage) {
+TEST(CameraConversion, FrameWithoutBytesSendsNoStaleImage) {
   sensors::CameraStreamReply reply;
-  msensor::toProtobuf(makeFrame(32, 16, 1), reply);
+  msensor::toProtobuf(jpegFrame(jpegHeader(32, 16), 1), reply);
   ASSERT_FALSE(reply.image_data().empty());
 
-  msensor::CameraFrame empty;
-  empty.header = {5, 9};
-  empty.encoding = msensor::CameraFrameEncoding::Jpeg;
-  msensor::toProtobuf(empty, reply);
+  msensor::toProtobuf(jpegFrame({}, 9), reply);
   EXPECT_EQ(reply.encoding(), sensors::CameraEncoding::UNKNOWN);
   EXPECT_TRUE(reply.image_data().empty());
   EXPECT_EQ(reply.width(), 0U);
   EXPECT_EQ(reply.header().sequence_number(), 9U);
-}
-
-// Frames encoded concurrently must not share an encode buffer.
-TEST(CameraConversion, ConcurrentEncodesKeepTheirOwnImages) {
-  constexpr int kThreads = 4;
-  constexpr int kFrames = 20;
-  std::vector<std::thread> threads;
-  std::vector<int> failures(kThreads, 0);
-  for (int t = 0; t < kThreads; ++t) {
-    threads.emplace_back([t, &failures] {
-      // Different sizes per thread, so a shared buffer would mix them up.
-      const auto frame =
-          makeFrame(16 * (t + 1), 8 * (t + 1), static_cast<uint32_t>(t));
-      sensors::CameraStreamReply reply;
-      for (int i = 0; i < kFrames; ++i) {
-        msensor::toProtobuf(frame, reply);
-        const std::vector<uchar> bytes(reply.image_data().begin(),
-                                       reply.image_data().end());
-        const cv::Mat decoded = cv::imdecode(bytes, cv::IMREAD_COLOR);
-        if (decoded.cols != frame.mat.cols || decoded.rows != frame.mat.rows) {
-          ++failures[static_cast<size_t>(t)];
-        }
-      }
-    });
-  }
-  for (auto &thread : threads) {
-    thread.join();
-  }
-  for (int t = 0; t < kThreads; ++t) {
-    EXPECT_EQ(failures[static_cast<size_t>(t)], 0) << "thread " << t;
-  }
 }

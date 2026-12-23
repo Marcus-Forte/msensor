@@ -7,4 +7,6 @@ endif()
 add_subdirectory(Livox-SDK2)
 
 set(CMAKE_CXX_FLAGS "${_msensor_cxx_flags}")
-add_subdirectory(rplidar_sdk)
+if(MSENSOR_BUILD_PUBLISHER)
+  add_subdirectory(rplidar_sdk)
+endif()

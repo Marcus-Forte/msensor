@@ -19,15 +19,11 @@ package "msensor::SensorsServer" as Server {
         class CameraServiceImpl {
             -bus : SensorBus
         }
-        class AdcServiceImpl {
-            -adc : IAdc
-        }
     }
 
     SensorsServer *-- LidarServiceImpl
     SensorsServer *-- ImuServiceImpl
     SensorsServer *-- CameraServiceImpl
-    SensorsServer *-- AdcServiceImpl
 }
 
 package "Sensor Bus" as Bus {
@@ -42,7 +38,6 @@ package "Sensor Interfaces" as ISensor {
     interface ILidar
     interface IImu
     interface ICamera
-    interface IAdc
 }
 
 package "Sensor Drivers" as Sensor {
@@ -50,19 +45,16 @@ package "Sensor Drivers" as Sensor {
     class Mid360
     class ICM20948
     class OpenCvCamera
-    class ADS1115
 }
 
 package "Sensor Simulators" as SimSensor {
     class SimLidar
     class SimImu
     class SimCamera
-    class SimAdc
 }
 
 package "Recording" as Rec {
     class ScanRecorder
-    class BusRecorder
     class ScanPlayer
     class RecordingSensorDriver
     class RecordingCamera
@@ -72,6 +64,7 @@ package "Configuration" as Cfg {
     class Config
     class Sensors
     class "makeSensors()" as MakeSensors
+    class "makeMid360()" as MakeMid360
 }
 
 ' Proto generates services
@@ -87,9 +80,6 @@ LidarServiceImpl --> Topic : subscribes
 ImuServiceImpl --> Topic : subscribes
 CameraServiceImpl --> Topic : subscribes
 
-' Services depend on Interfaces (dependency injection)
-AdcServiceImpl o-- IAdc
-
 ' Force Drivers below Interfaces
 ISensor -down[hidden]- Sensor
 
@@ -99,13 +89,11 @@ Mid360 .up.|> ILidar
 Mid360 .up.|> IImu
 ICM20948 .up.|> IImu
 OpenCvCamera .up.|> ICamera
-ADS1115 .up.|> IAdc
 
 ' Simulators also implement Interfaces
 SimLidar .up.|> ILidar
 SimImu .up.|> IImu
 SimCamera .up.|> ICamera
-SimAdc .up.|> IAdc
 
 ' Recording side
 RecordingSensorDriver .up.|> ILidar
@@ -113,8 +101,6 @@ RecordingSensorDriver .up.|> IImu
 RecordingSensorDriver o-- ScanPlayer
 RecordingCamera .up.|> ICamera
 RecordingCamera o-- RecordingSensorDriver : camera frames
-BusRecorder o-- SensorBus : subscribes to lidar, imu, camera (opt-in)
-BusRecorder *-- ScanRecorder : writer thread
 ScanRecorder ..> ILidar : records
 ScanRecorder ..> IImu : records
 ScanRecorder ..> Proto : records camera frames (CameraStreamReply)
@@ -129,13 +115,18 @@ SensorsRemoteClient --> ImuServiceImpl : getImuData
 class RemoteCameraClient
 RemoteCameraClient --> CameraServiceImpl : getCameraFrame
 
+' remote_recorder writes what the clients receive
+SensorsRemoteClient --> ScanRecorder : remote_recorder
+RemoteCameraClient --> ScanRecorder : remote_recorder
+
 ' sensor_publisher: Config -> makeSensors() -> Sensors -> SensorsServer
 Config --> MakeSensors : read by
 MakeSensors ..> Sensors : builds
+MakeSensors ..> MakeMid360 : calls
+MakeMid360 ..> Mid360 : builds
 Sensors o-- ILidar
 Sensors o-- IImu
 Sensors o-- ICamera
-Sensors o-- IAdc
 Sensors --> SensorsServer : constructs
 
 component SensorClient
@@ -143,5 +134,4 @@ component SensorClient
 SensorClient --> LidarServiceImpl : getLidarScan
 SensorClient --> ImuServiceImpl : getImuData
 SensorClient --> CameraServiceImpl : getCameraFrame
-SensorClient --> AdcServiceImpl : getAdcData
 @enduml

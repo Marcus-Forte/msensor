@@ -7,12 +7,10 @@ performing acquisition depends on the driver:
 | --- | --- |
 | `RPLidar` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads scans and emits its callback. |
 | `ICM20948` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads samples and emits its callback. |
-| `OpenCvCamera` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly captures frames and emits its callback. |
+| `OpenCvCamera` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly captures a frame, encodes it as JPEG and emits its callback. |
 | `SimLidar`, `SimImu`, `SimCamera` | Each simulator starts its own `SamplingThread` (`std::jthread`) in `startSampling()` and emits generated data from it. |
 | `Mid360` | Starts the Livox SDK with `LivoxLidarSdkStart()` and receives data through SDK callbacks; msensor does not create a sampling `std::jthread` for it. |
-| `ADS1115` | Pull-based: `readSingleEnded()` performs a read when called; the driver does not start a background sampling thread. |
 | `RecordingSensorDriver` | Own `std::jthread`, started by `startSampling()`; parses the recording, paces entries by their timestamps and emits them. |
-| `BusRecorder` | One `std::jthread` (the writer), started by `start()`: it sleeps until a topic's wake-up hook (on the topic's dispatcher thread) notifies it, then writes the queued IMU samples and scans through `ScanRecorder`. `stop()` joins it after a last drain. |
 | `SensorsRemoteClient` | Two `std::jthread`s started by `start()`, one per gRPC stream (LiDAR, IMU); each converts received messages, counts gaps in their sequence numbers and emits them. Queue depths to request come from `RemoteClientOptions`. |
 
 `RPLidar`, `ICM20948`, `OpenCvCamera`, `SimLidar`, `SimImu` and `SimCamera`
@@ -91,7 +89,7 @@ stream.
 | Camera | 1 (latest wins) | 8 |
 
 A larger request is lowered to the cap and logged once at info level. Depth 1 is
-the old latest-wins behaviour, which suits scans and frames; IMU consumers that
+latest-wins, which suits scans and frames; IMU consumers that
 integrate every sample ask for a deeper queue. Drops are counted per client and
 logged as a warning while they happen, at most once per second per stream and
 client, and their total is logged when the stream ends. A client detects a loss as a jump in
@@ -111,7 +109,7 @@ callback slot is empty does not advance them; a consumer that connects later
 gets a whole, fresh sample with the next number. `OpenCvCamera` calls
 `grab()` instead of `read()` (the pipeline keeps draining, nothing is decoded
 or copied). `SimCamera`, `SimLidar` and `ICM20948` produce nothing and skip the
-frame render, point generation or I2C read. `Mid360` drops point-cloud packets
+frame, point generation or I2C read. `Mid360` drops point-cloud packets
 and resets its accumulation state, so the first scan after a consumer connects
 is built only from packets that arrived after it connected (its scan sequence
 number is assigned when a scan completes); its IMU callback is unchanged.

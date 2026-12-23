@@ -12,9 +12,9 @@ namespace msensor {
  */
 struct IMUData {
   Header header;
-  float ax; ///< Linear acceleration on X (m/s^2).
-  float ay; ///< Linear acceleration on Y (m/s^2).
-  float az; ///< Linear acceleration on Z (m/s^2).
+  float ax; ///< Specific force on X (g, not m/s^2).
+  float ay; ///< Specific force on Y (g, not m/s^2).
+  float az; ///< Specific force on Z (g, not m/s^2).
   float gx; ///< Angular velocity around X (rad/s).
   float gy; ///< Angular velocity around Y (rad/s).
   float gz; ///< Angular velocity around Z (rad/s).

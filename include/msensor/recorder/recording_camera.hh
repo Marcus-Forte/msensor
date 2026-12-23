@@ -10,8 +10,8 @@ namespace msensor {
 /**
  * @brief The camera frames of a recording as an ICamera.
  *
- * Each frame is a CameraFrameEncoding::Jpeg frame holding the recorded bytes,
- * with the recorded header, so a CameraService serves both unchanged. A frame
+ * Each frame holds the recorded JPEG bytes with the recorded header, so a
+ * CameraService serves both unchanged. A frame
  * that is not MJPEG (no recorder of msensor writes one) or is empty is skipped.
  *
  * Playback belongs to the RecordingSensorDriver (start, pause, speed, rewind),
