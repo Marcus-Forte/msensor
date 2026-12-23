@@ -6,13 +6,13 @@ print_usage() {
   cat <<'EOF'
 Available apps (run as CMD/args):
   sensor_publisher [config.json]
-  sim_publisher
-  remote_recorder -a <host:port> [-o output.pbscan]
+  remote_recorder -a <host:port> [-o output.pbscan] [--camera]
   playback_publisher -f <file> [-s <speed>] [-p <port>] [--autoplay]
   scan_checker -f <file>
 
 Example:
   docker run --rm <image> sensor_publisher /usr/local/etc/publisher_config.json
+  docker run --rm <image> sensor_publisher /usr/local/etc/sim_config.json   # no hardware
 EOF
 }
 

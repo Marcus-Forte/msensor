@@ -6,10 +6,6 @@ Use the following command to generate proto and gRPC code if the `.proto` files 
 uv run python -m grpc_tools.protoc -I../proto -Iproto_gen=../proto --python_out=proto_gen --grpc_python_out=proto_gen --pyi_out=proto_gen ../proto/*.proto
 ```
 
-```bash
-uv run python -m grpc_tools.protoc -Iproto_gen=. --python_out=. --pyi_out=. --grpc_python_out=. robot.proto
-```
-
 Note the presence and content of `__init__.py` in `proto_gen`
 
 Use `uv run client.py` to call the client listener.
@@ -20,5 +16,4 @@ amber while connecting, red when unreachable (retried every 1 to 2 s). It follow
 not notice a server that stops answering without closing the connection (pulled cable). Tests:
 `uv run python -m unittest`.
 
-With no stream flag the client subscribes to IMU, LiDAR and camera. `--adc` polls the ADC and logs its readings;
-they are not shown in the viewer.
+With no stream flag the client subscribes to IMU, LiDAR and camera.

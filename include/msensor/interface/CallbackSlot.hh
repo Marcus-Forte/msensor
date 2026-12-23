@@ -9,13 +9,13 @@ namespace msensor {
 /**
  * @brief Thread-safe holder for the single consumer callback of a sensor.
  *
- * A sensor stream has at most one consumer (the gRPC service serving its one
- * client), so no queue or fan-out is needed: emit() invokes the registered
- * callback directly on the producer's thread.
+ * A driver has at most one consumer (its bus topic, which fans samples out to
+ * any number of subscribers), so no queue is needed here: emit() invokes the
+ * registered callback directly on the producer's thread.
  *
  * emit() runs the callback while holding the lock, so setCallback() returning
- * guarantees that no callback is running and none will start. A gRPC reactor
- * relies on this to clear the callback and delete itself safely.
+ * guarantees that no invocation of the previous callback is running or will
+ * start, and its owner may be destroyed.
  */
 template <class T> class CallbackSlot {
 public:

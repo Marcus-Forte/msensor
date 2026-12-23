@@ -64,9 +64,8 @@ public:
 
   /**
    * @brief Records a camera frame as the message a CameraService streams; its
-   * image bytes are stored as they are. Taking the protobuf message keeps this
-   * library free of OpenCV. Thread-safe. Ignored unless the recording has
-   * started.
+   * image bytes are stored as they are. Thread-safe. Ignored unless the
+   * recording has started.
    *
    */
   void record(const sensors::CameraStreamReply &frame);
