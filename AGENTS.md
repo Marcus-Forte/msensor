@@ -5,7 +5,7 @@ C++23 sensor driver framework exposed over gRPC (port 50051). Its main consumer 
 Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/sub bus in `include/msensor/bus/` (header-only); drivers in `src/<type>/` (lidar, imu, camera, plus `sim_*`); config → drivers in `src/factory/`; gRPC client and services in `grpc/`; recordings in `src/recorder/`; apps in `src/apps/`; protos in `proto/`.
 
 - `README.md`: usage, config keys, CMake targets, client, recording.
-- `docs/sampling-threads.md`: which thread runs what, stream queues and drops. `docs/arch.puml`: the diagram.
+- `docs/arch.md`: architecture with Mermaid diagrams, losses, `.pbscan` format, clocks. `docs/sampling-threads.md`: which thread runs what, stream queues and drops.
 - `client/README.md`: Python viewer. `deployment/readme.md`: images.
 
 ## Build / test
