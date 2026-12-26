@@ -1,117 +1,164 @@
-# The msensor library
+# msensor
 
-A modular sensor driver framework that exposes hardware sensors over gRPC. Each sensor type has its own service, proto definition, and abstract interface — drivers are injected into services so the gRPC layer is decoupled from any specific hardware.
+A C++23 sensor driver framework that serves LiDAR, IMU and camera data over gRPC.
 
-See `docs/arch.puml` for a PlantUML diagram and `docs/sampling-threads.md` for the threads, queues and drops.
+Drivers implement small abstract interfaces (`ILidar`, `IImu`, `ICamera`) and know nothing about gRPC. The remote client and the recording player implement `ILidar` and `IImu` too, so a consumer uses the same code for a local, a remote or a recorded sensor.
 
-## Using msensor from another CMake project
-
-Add it with `add_subdirectory()` and link what you need:
-
-| Target | Contents |
+| Sensor | Drivers |
 | --- | --- |
-| `msensor::msensor` | What a consumer needs: sensor types, `msensor::client`, `msensor::scan_recorder` and the protos |
-| `msensor::client` | `SensorsRemoteClient`, `RemoteCameraClient` |
-| `msensor::scan_recorder` | Reads, writes and replays `.pbscan` recordings |
-| `msensor::mid360_factory` | `makeMid360()`: a Mid360 set up from the `mid360` section of a config |
-| `msensor::server`, `msensor::bus` | Serves drivers over gRPC; the in-process bus behind it |
-| `msensor::sensor_factory` | `makeSensors()`: all drivers of a config (needs `MSENSOR_BUILD_PUBLISHER`) |
+| LiDAR | Livox Mid360, RPLidar, simulator |
+| IMU | Mid360 (built in), ICM20948, simulator |
+| Camera | Any GStreamer pipeline, e.g. libcamera; simulator |
 
-`MSENSOR_BUILD_PUBLISHER` (ON when msensor is built on its own, OFF in another project) adds `sensor_publisher`, the camera, RPLidar and ICM20948 drivers and the tests. Only these need OpenCV, GStreamer (`gstreamer-1.0`, `-app-1.0`, `-video-1.0`), libi2c and the RPLidar SDK. Without it, msensor needs protobuf, gRPC, jsoncpp and the Livox SDK (a submodule).
+More documentation:
 
-## Usage
+- [docs/arch.md](docs/arch.md): architecture, with diagrams.
+- [docs/sampling-threads.md](docs/sampling-threads.md): threads, queues and drops.
+- [client/README.md](client/README.md): Python viewer.
+- [deployment/readme.md](deployment/readme.md): Docker images.
 
-### Interfaces
+## Quick start
 
-Inherit the abstract interfaces in `include/msensor/interface/` and implement your own driver.  
-See `src/<sensor_type>/` for examples.
+The toolchain and all dependencies are in the `mdnf1992/cpp-dev` image (arm64), which the devcontainer uses.
 
-### Server
-
-`sensor_publisher [config.json]` builds the drivers its config selects with `msensor::makeSensors()` (`msensor/factory/sensor_factory.hh`) and serves them with `msensor::SensorsServer` on port **50051**. It stops cleanly on SIGINT/SIGTERM. The default config is `/usr/local/etc/publisher_config.json` (template: `config/publisher_config.json`). A fatal problem, such as an enabled Mid360 without its config file, prints a message and exits with status 1.
-
-For a run without hardware, `sensor_publisher config/sim_config.json` serves the simulators.
-
-Every config key is optional and every sensor is off by default. An unknown top-level key is ignored with a warning.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `rplidar.enable`, `rplidar.device` | `false`, `/dev/ttyUSB0` | RPLidar; a missing device only warns |
-| `mid360.enable`, `mid360.config` | `false`, none | Mid360 (also provides the IMU); a relative `config` is resolved against the config file's directory |
-| `mid360.accumulate_scan_count` | `100` | Point-cloud packets combined into each scan |
-| `mid360.mode` | `"normal"` | `"normal"` or `"power_save"` (power save sets no scan pattern) |
-| `mid360.scan_pattern` | `"non_repetitive"` | `"non_repetitive"`, `"repetitive"` or `"low_frame_rate"` |
-| `icm20948.enable` | `false` | Skipped when the Mid360 supplies the IMU |
-| `icm20948.i2c_bus` | `1` | I2C bus index |
-| `camera.enable`, `camera.pipeline` | `false`, libcamera pipeline | GStreamer pipeline ending in an appsink that receives BGR, BGRx, BGRA, GRAY8 or JPEG; one that cannot start is logged and the other sensors run without it |
-| `camera.encoding` | `"raw"` | `"raw"` or `"jpeg"` (pipeline already delivers JPEG; passed through) |
-| `camera.jpeg_quality` | `85` | 0..100, for raw and simulated frames |
-| `sim.lidar`, `sim.imu`, `sim.camera` | `false` | Use the simulated driver instead of the hardware one of the same kind |
-
-### Sensor bus and several clients
-
-Between the drivers and their consumers sits a small in-process publish/subscribe layer, `msensor::SensorBus` (`msensor/bus/`, CMake target `msensor::bus`). A driver keeps its single `setXCallback` consumer; that consumer is the sensor's `Topic<T>`, which wraps each sample in a `shared_ptr<const T>` once and pushes it into the bounded FIFO of every `Subscription<T>`. The driver's thread does nothing else: no protobuf conversion, no I/O, no waiting on a subscriber. A topic is attached to its driver only while it has subscribers, so a driver with no consumer does no work (the Mid360 discards packets, the simulators and the camera produce nothing).
-
-A camera driver delivers JPEG frames, encoded once on its own thread, so nothing behind it needs an image library.
-
-Every gRPC stream (LiDAR, IMU, camera) is a subscriber, so several clients can read the same stream at once, each with its own queue depth and its own drops. `ServerOptions::max_clients_per_stream` (default 8) limits the clients of each stream; one more gets `RESOURCE_EXHAUSTED`. `SensorsServer(Sensors, ServerOptions)` builds a private bus; `SensorsServer(ServerOptions, std::shared_ptr<SensorBus>)` serves a bus that other in-process consumers share:
-
-```cpp
-auto bus = std::make_shared<msensor::SensorBus>(msensor::Sensors{.imu = imu, .lidar = lidar});
-auto scans = bus->lidar()->subscribe(256);      // own FIFO, read with scans->tryPop() / pop(stop_token)
-msensor::SensorsServer server({.listen_address = "0.0.0.0:50051"}, bus);
+```bash
+git submodule update --init
+cmake --preset gcc
+cmake --build --preset build-gcc
+ctest --preset test-gcc
 ```
 
-A bus takes over the driver's callback while it has subscribers, so do not also call `setXCallback` on a driver that is on a bus.
+Serve simulated sensors, no hardware needed:
 
-### C++ Remote Client
+```bash
+build/gcc/src/apps/sensor_publisher config/sim_config.json
+```
 
-`SensorsRemoteClient` (in `grpc/`) connects to a running server and implements `ILidar` + `IImu`, so downstream code can consume remote sensors through the same interfaces as local ones.
-
-Each stream request carries `max_queued_samples`, the number of samples the server may hold while the client is behind. When the queue is full the oldest sample is dropped, so the client gets the newest ones in order; a jump in `header.sequence_number` reveals a loss, and `SensorsRemoteClient` counts those jumps itself: `lostScans()` and `lostImuSamples()` return the totals, and a gap is logged as a warning at most once per second per stream. A forward jump of `n > 1` counts `n - 1` lost samples (modulo 2^32, so the wrap from `0xFFFFFFFF` to `0` is no loss); a jump back is a restart (playback rewind, server restart), not a loss; the first number of a stream means nothing, and a reconnect starts a new stream. Counting only observes: every received sample still reaches the callback, in order, on the reader thread. The server logs a drop at most once per second per stream and client, and the total when the stream ends. `0` selects the server default: IMU 200 (cap 4000), LiDAR 1 (cap 64), camera 1 (cap 8); larger values are lowered to the cap. Depth 1 is "latest wins", right for scans and frames; SLAM-style IMU consumers want a deep queue. The client takes the depths as an optional second constructor argument, `SensorsRemoteClient(address, {.scan_queue_size = 1, .imu_queue_size = 1000})`; both default to 0 (server default). `remote_recorder` asks for the caps. The client also reports its link: `linkUp()` is true while the gRPC channel to the server is connected, and `lastScanAge()` / `lastImuAge()` give the time since the last sample of each stream (empty until the first), so a silent but connected server (a paused playback) can be told from an unreachable one.
-
-### Python Client
-
-A Python client is provided in `client/`. It connects to the gRPC services and renders data with [viser](https://viser.studio).
+View them at <http://localhost:8081> with the Python client:
 
 ```bash
 cd client
-uv run client.py --server <host>:50051    # all streams
-uv run client.py --lidar                  # lidar only
-uv run client.py --imu --camera           # pick streams
+uv run client.py --server localhost:50051   # add --lidar, --imu or --camera to pick streams
 ```
 
-See `client/README.md` for proto regeneration instructions.
+## Applications
 
-## Logging
+| Command | What it does |
+| --- | --- |
+| `sensor_publisher [config.json]` | Serves the sensors its config selects on port 50051 |
+| `remote_recorder -a <host:port> [-o out.pbscan] [--camera]` | Records the streams of a running server |
+| `playback_publisher -f <file> [-s <speed>] [-p <port>] [--autoplay]` | Serves a recording as if it were live |
+| `scan_checker -f <file>` | Counts the entries of a recording |
 
-Library code reports through the small `msensor::log` facade (`msensor/log/log.hh`): `debug`, `info`, `warn` and `error` take a `std::format` string. The default threshold is `info`, set at startup with the `MSENSOR_LOG_LEVEL` environment variable (`debug`, `info`, `warn`, `error` or `off`) or at run time with `msensor::log::setLevel`. `msensor::log::setSink` redirects the messages (the default sink writes `[level] message` lines to stdout, or stderr for warn and error).
+## Configuration
 
-## Docker
+`sensor_publisher` reads `/usr/local/etc/publisher_config.json` unless given another file. Start from `config/publisher_config.json`. Every key is optional and every sensor is off by default.
 
-A `deployment/Dockerfile` is provided to offer small footprint images that allows one to run the sensor driver applications from inside a container. 
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mid360.enable` | `false` | Mid360, as LiDAR and IMU |
+| `mid360.config` | none | Livox SDK config, required; relative to this config file. Set `host_ip` in it (template: `config/mid360_config.json`) |
+| `mid360.accumulate_scan_count` | `100` | Packets (usually 96 points each) per scan |
+| `mid360.mode` | `"normal"` | or `"power_save"` |
+| `mid360.scan_pattern` | `"non_repetitive"` | or `"repetitive"`, `"low_frame_rate"`; normal mode only |
+| `rplidar.enable` | `false` | RPLidar; ignored if the Mid360 is enabled |
+| `rplidar.device` | `"/dev/ttyUSB0"` | Serial port |
+| `icm20948.enable` | `false` | ICM20948; ignored if the Mid360 supplies the IMU |
+| `icm20948.i2c_bus` | `1` | I2C bus index |
+| `camera.enable` | `false` | Camera |
+| `camera.pipeline` | libcamera, 1536x864 at 10 Hz | GStreamer pipeline ending in an `appsink` that gets BGR, BGRx, BGRA, GRAY8 or JPEG |
+| `camera.encoding` | `"raw"` | `"jpeg"` if the pipeline already delivers JPEG, which is then passed through |
+| `camera.jpeg_quality` | `85` | 0 to 100, for raw and simulated frames |
+| `sim.lidar`, `sim.imu`, `sim.camera` | `false` | Use the simulator instead of the hardware |
 
-Make sure the hardware is correctly mapped to the container (e.g `--device /dev/i2c-1`, `--device /dev/ttyUSB*`,  `--network=host`, ...), or use `docker run -v /dev:/dev -v /run/udev:/run/udev --privileged` to allow complete device access.
+An enabled LiDAR or IMU that cannot be set up is fatal. Two problems are only logged, and the other sensors run: an RPLidar whose device does not exist, and a camera pipeline that does not start.
 
-A `docker-compose.yml` is provided in the `deployment/` folder next to the Dockerfile illustrating how to compose and deploy this app.
+## Using it as a library
 
-## Recorder
+Add msensor with `add_subdirectory()` and link what you need:
 
-`remote_recorder` stores the streams of a running server in a `.pbscan` file. On the sensor host, record from the local server, which keeps the network out of the path:
+| Target | Contents |
+| --- | --- |
+| `msensor::msensor` | Sensor types, client, recordings and protos: all a consumer needs |
+| `msensor::client` | `SensorsRemoteClient`, `RemoteCameraClient` |
+| `msensor::scan_recorder` | Reads, writes and replays `.pbscan` recordings |
+| `msensor::mid360_factory` | `makeMid360()`: a configured Mid360, without a server |
+| `msensor::server`, `msensor::bus` | Serves drivers over gRPC; the in-process bus behind it |
+| `msensor::sensor_factory` | `makeSensors()`: all drivers of a config; needs `MSENSOR_BUILD_PUBLISHER` |
 
+The dependencies are protobuf, gRPC, jsoncpp and the Livox SDK (a submodule). `MSENSOR_BUILD_PUBLISHER` adds `sensor_publisher`, the remaining drivers and the tests, and with them OpenCV, GStreamer, libi2c and the RPLidar SDK. It is off when msensor is part of another project.
+
+### Receive from a server
+
+```cpp
+#include "sensors_remote_client.hh"
+
+msensor::SensorsRemoteClient client("sensor-host:50051", {.imu_queue_size = 1000});
+client.setScanCallback([](msensor::Scan3DI scan) { /* ... */ });
+client.setImuCallback([](msensor::IMUData imu) { /* ... */ });   // acceleration in g
+client.start();
 ```
+
+The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`). The queue sizes say how far it may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
+
+Clients in other languages can be generated from `proto/`.
+
+### Serve your own driver
+
+Implement an interface from `include/msensor/interface/` (`src/lidar/sim_lidar.cc` is a short example) and hand it to a server. A server can share its bus with consumers in the same process:
+
+```cpp
+#include "msensor_server.hh"
+
+auto bus = std::make_shared<msensor::SensorBus>(msensor::Sensors{.imu = imu, .lidar = lidar});
+msensor::SensorsServer server({.listen_address = "0.0.0.0:50051"}, bus);
+server.start();
+
+auto scans = bus->lidar()->subscribe(256);   // own queue; read with tryPop() or pop(stop_token)
+```
+
+Do not call `setScanCallback()` and the like on a driver that is on a bus: the bus uses that callback.
+
+### Logging
+
+The library logs through `msensor::log`. Set the level with `MSENSOR_LOG_LEVEL` (`debug`, `info`, `warn`, `error`, `off`; default `info`) or `msensor::log::setLevel()`, and redirect the messages with `msensor::log::setSink()`.
+
+## Recording
+
+Record on the sensor host, which keeps the network out of the path:
+
+```bash
 remote_recorder -a localhost:50051 -o run.pbscan
 ```
 
-It asks for the server's largest queues, 64 scans and 4000 IMU samples, which cover a stalled disk or network for about 3 s of Mid360 scans and 20 s of IMU samples. Beyond that the oldest samples are dropped.
+It stores LiDAR and IMU, and camera frames with `--camera` (about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
 
-Usage: `remote_recorder -a <server> [-o output.pbscan] [--camera]` (`--address`, `--output`; `-h` lists the options). `--camera` also records the camera stream, storing the received JPEG bytes; a server without a camera is reported once and the LiDAR and IMU are recorded as usual. On exit it prints the saved entries and, next to them, the samples lost to sequence number gaps (see the remote client above).
-Via docker use `docker run --rm -v ./:/app mdnf1992/msensor remote_recorder -a <server>`
+`playback_publisher -f run.pbscan` serves the file with the original timing. It starts paused; press Space, or pass `--autoplay` when there is no terminal. The other keys are `r` (rewind) and Right/Left (faster/slower).
 
-Each entry of a `.pbscan` file is a native-endian `uint64` byte count followed by a serialized `sensors::RecordingEntry` (`proto/recording.proto`). An entry is a scan, an IMU sample or a camera frame (the `CameraStreamReply` as streamed, normally MJPEG, about 12 MB per minute for 640x480 at 10 Hz in a plain scene; much more for larger or busier images). Readers skip kinds they do not know. `scan_checker -f <file>` counts the entries; `playback_publisher -f <file>` serves them again over gRPC, including recorded frames through `CameraService` with their bytes and stamps unchanged (without frames it answers UNAVAILABLE).
+The file format and the clocks behind the timestamps are described in [docs/arch.md](docs/arch.md#recordings).
 
-Camera stamps are on the sensor host's wall clock: the time a live source gives the frame, or the time it was read if the source gives none. With `libcamerasrc` on a Raspberry Pi that is the start of the frame's readout, so the exposure lies just before it. Elements that re-time frames, such as `videorate`, change the stamp. A Mid360 stamps with its own clock, which follows the host's while it is synchronised over PTP (`ptp-master` in `deployment/docker-compose.yml`); without PTP the two cannot be compared. The simulators, the RPLidar and the ICM20948 stamp with the host's monotonic clock. Playback is therefore paced by the LiDAR and IMU stamps; a frame keeps its distance from the frame before it but always stays between the scans and IMU samples around it in the file, so it never delays them. Frames recorded before the first scan or IMU sample, or without any, are paced by their own stamps.
+## Docker
+
+`deployment/` has a Dockerfile for a small arm64 runtime image with all applications, and a `docker-compose.yml` that runs `sensor_publisher` next to a PTP master for the Mid360.
+
+```bash
+docker run --rm --network=host --privileged -v /dev:/dev -v /run/udev:/run/udev \
+  -v ./config:/config mdnf1992/msensor sensor_publisher /config/publisher_config.json
+docker run --rm --network=host -v ./:/app mdnf1992/msensor remote_recorder -a localhost:50051
+```
+
+Instead of `--privileged`, you can map single devices, e.g. `--device /dev/i2c-1`.
 
 ## Benchmark
 
-`bench_msensor` (built with the tests, not run by CTest) times the conversion, playback, recording and gRPC paths on synthetic scans and on the recordings given as arguments, e.g. `build/gcc/test/bench_msensor --passes 3 rooms.pbscan`. Every row prints a checksum of its output, so two builds can be compared for equivalence as well as speed.
+`bench_msensor` times the conversion, playback, recording and gRPC paths, on synthetic scans and on the recordings you pass. Each row has a checksum of its output, so two builds can be compared for equivalence as well as speed.
+
+```bash
+build/gcc/test/bench_msensor --passes 3 run.pbscan
+```
+
+## So... why not ROS2?
+
+Over time I came to dislike what ROS did to my projects: it brought in a big dependency, coupled my code to it and forced me into a generic, one-size-fits-all framework.
+
+I wanted to create a thing of my own, based on gRPC, which I like a lot.
