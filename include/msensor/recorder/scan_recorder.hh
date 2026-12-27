@@ -9,6 +9,7 @@
 #include "msensor/interface/IFile.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
+#include "msensor/interface/IWheelOdometry.hh"
 
 namespace sensors {
 class CameraStreamReply;
@@ -18,7 +19,8 @@ class RecordingEntry;
 namespace msensor {
 
 /**
- * @brief Thread-safe recorder for LiDAR scans, IMU samples and camera frames.
+ * @brief Thread-safe recorder for LiDAR scans, IMU samples, camera frames and
+ * wheel odometry.
  *
  * Each record() appends one entry, a native-endian `uint64_t` byte count
  * followed by a serialized `sensors::RecordingEntry`, and flushes the file, so
@@ -71,6 +73,13 @@ public:
   void record(const sensors::CameraStreamReply &frame);
 
   /**
+   * @brief Records a wheel odometry sample. Thread-safe. Ignored unless the
+   * recording has started.
+   *
+   */
+  void record(const WheelOdometry &odometry);
+
+  /**
    * @brief Stops the recording.
    *
    */
@@ -93,6 +102,7 @@ private:
   std::unique_ptr<sensors::RecordingEntry> scan_entry_;
   std::unique_ptr<sensors::RecordingEntry> imu_entry_;
   std::unique_ptr<sensors::RecordingEntry> camera_entry_;
+  std::unique_ptr<sensors::RecordingEntry> wheel_odometry_entry_;
   std::vector<std::uint8_t> buffer_;
 };
 

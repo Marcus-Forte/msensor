@@ -86,8 +86,10 @@ int main(int argc, char **argv) {
   msensor::ScanRecorder recorder(file);
   std::atomic<bool> lidar_flow{false};
   std::atomic<bool> imu_flow{false};
+  std::atomic<bool> wheel_odometry_flow{false};
   std::atomic<std::size_t> lidar_entries_saved{0};
   std::atomic<std::size_t> imu_entries_saved{0};
+  std::atomic<std::size_t> wheel_odometry_entries_saved{0};
 
   if (!output.empty()) {
     if (!output.ends_with(".pbscan")) {
@@ -99,11 +101,15 @@ int main(int argc, char **argv) {
   }
 
   // A recorder wants every sample, so it asks for the server's largest queues
-  // (kLidarQueueLimits and kImuQueueLimits in grpc/sensor_stream.hh): slack for
-  // a slow disk or network of about 3 s of Mid360 scans (10 MB) at 21 Hz and
-  // 20 s of IMU samples at 200 Hz.
+  // (the caps in grpc/sensor_stream.hh): slack for a slow disk or network of
+  // about 3 s of Mid360 scans (10 MB) at 21 Hz and 20 s of IMU samples at
+  // 200 Hz. Wheel odometry is always asked for: it is small, and a server
+  // without it costs one warning.
   msensor::SensorsRemoteClient client(
-      address, {.scan_queue_size = 64, .imu_queue_size = 4000});
+      address, {.scan_queue_size = 64,
+                .imu_queue_size = 4000,
+                .wheel_odometry = true,
+                .wheel_odometry_queue_size = 4000});
   client.init();
   std::cout << "Connecting to " << address << "..." << std::endl;
 
@@ -121,6 +127,14 @@ int main(int argc, char **argv) {
     ++imu_entries_saved;
     if (!imu_flow.exchange(true)) {
       std::cout << "Connected to " << address << "; Receiving IMU data"
+                << std::endl;
+    }
+  });
+  client.setWheelOdometryCallback([&](const msensor::WheelOdometry &odometry) {
+    recorder.record(odometry);
+    ++wheel_odometry_entries_saved;
+    if (!wheel_odometry_flow.exchange(true)) {
+      std::cout << "Connected to " << address << "; Receiving wheel odometry"
                 << std::endl;
     }
   });
@@ -154,13 +168,15 @@ int main(int argc, char **argv) {
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
   std::cout << "Saved entries - LiDAR: " << lidar_entries_saved
-            << ", IMU: " << imu_entries_saved;
+            << ", IMU: " << imu_entries_saved
+            << ", Wheel odometry: " << wheel_odometry_entries_saved;
   if (camera) {
     std::cout << ", Camera: " << camera_entries_saved;
   }
   std::cout << std::endl;
   std::cout << "Lost entries - LiDAR: " << client.lostScans()
-            << ", IMU: " << client.lostImuSamples();
+            << ", IMU: " << client.lostImuSamples()
+            << ", Wheel odometry: " << client.lostWheelOdometrySamples();
   if (camera) {
     std::cout << ", Camera: " << camera->lostFrames();
   }

@@ -12,9 +12,10 @@ namespace msensor {
  * @brief The topics of a set of sensors.
  *
  * Built from a `Sensors` struct: one topic per available streaming sensor
- * (LiDAR scans, IMU samples, camera frames). It keeps the drivers alive and, lazily, becomes each driver's single
- * callback consumer while the topic has subscribers. Share one bus between the
- * gRPC server and any other consumer with a `std::shared_ptr<SensorBus>`.
+ * (LiDAR scans, IMU samples, camera frames, wheel odometry). It keeps the
+ * drivers alive and, lazily, becomes each driver's single callback consumer
+ * while the topic has subscribers. Share one bus between the gRPC server and
+ * any other consumer with a `std::shared_ptr<SensorBus>`.
  *
  * A bus must not be built over drivers that already have another consumer:
  * the topic replaces it while it has subscribers and clears it afterwards.
@@ -41,6 +42,14 @@ public:
             driver->setFrameCallback(std::move(cb));
           });
     }
+    if (sensors_.wheel_odometry) {
+      wheel_odometry_ = std::make_unique<Topic<WheelOdometry>>(
+          "wheel odometry",
+          [driver = sensors_.wheel_odometry](
+              Topic<WheelOdometry>::Callback cb) {
+            driver->setWheelOdometryCallback(std::move(cb));
+          });
+    }
   }
 
   SensorBus(const SensorBus &) = delete;
@@ -51,6 +60,9 @@ public:
   Topic<Scan3DI> *lidar() const noexcept { return lidar_.get(); }
   Topic<IMUData> *imu() const noexcept { return imu_.get(); }
   Topic<CameraFrame> *camera() const noexcept { return camera_.get(); }
+  Topic<WheelOdometry> *wheel_odometry() const noexcept {
+    return wheel_odometry_.get();
+  }
 
   /// The sensors the bus was built from.
   const Sensors &sensors() const noexcept { return sensors_; }
@@ -60,6 +72,7 @@ private:
   std::unique_ptr<Topic<Scan3DI>> lidar_;
   std::unique_ptr<Topic<IMUData>> imu_;
   std::unique_ptr<Topic<CameraFrame>> camera_;
+  std::unique_ptr<Topic<WheelOdometry>> wheel_odometry_;
 };
 
 } // namespace msensor

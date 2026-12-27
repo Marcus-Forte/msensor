@@ -1,12 +1,15 @@
 #include "msensor/camera/sim_camera.hh"
 #include "msensor/lidar/sim_lidar.hh"
+#include "msensor/wheel_odometry/sim_wheel_odometry.hh"
 
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <numbers>
 #include <thread>
 #include <vector>
 
@@ -136,4 +139,62 @@ TEST(SimLidar, SteadyScansAreIdentical) {
 TEST(SimCamera, SequenceNumbersStartAtZeroForEachInstance) {
   EXPECT_EQ(firstCameraSequenceNumbers(2), (std::vector<uint32_t>{0, 1}));
   EXPECT_EQ(firstCameraSequenceNumbers(2), (std::vector<uint32_t>{0, 1}));
+}
+
+namespace {
+/// Checks that moving with `a`'s velocity for the time between the stamps
+/// leads from the pose of `a` to that of `b` (exact for constant velocity).
+void expectPoseFollowsVelocity(const msensor::WheelOdometry &a,
+                               const msensor::WheelOdometry &b, double dt) {
+  const double turn = a.yaw_rate * dt;
+  ASSERT_NE(turn, 0.0);
+  // The body-frame motion of a constant twist, rotated into the odometry frame.
+  const double s = std::sin(turn) / a.yaw_rate;
+  const double c = (1.0 - std::cos(turn)) / a.yaw_rate;
+  const double forward = s * a.vx - c * a.vy;
+  const double left = c * a.vx + s * a.vy;
+  EXPECT_NEAR(b.x, a.x + std::cos(a.yaw) * forward - std::sin(a.yaw) * left,
+              1e-9);
+  EXPECT_NEAR(b.y, a.y + std::sin(a.yaw) * forward + std::cos(a.yaw) * left,
+              1e-9);
+  EXPECT_NEAR(b.yaw, a.yaw + turn, 1e-9);
+}
+} // namespace
+
+TEST(SimWheelOdometry, PoseAgreesWithTheIntegratedVelocity) {
+  msensor::SimWheelOdometry odometry;
+  const auto samples =
+      collectAfterIdle<msensor::SimWheelOdometry, msensor::WheelOdometry>(
+          odometry, 20,
+          [&](msensor::IWheelOdometry::WheelOdometryCallback cb) {
+            odometry.setWheelOdometryCallback(std::move(cb));
+          },
+          [](const msensor::WheelOdometry &o) { return o; });
+  ASSERT_EQ(samples.size(), 20U);
+  for (uint32_t i = 0; i < samples.size(); ++i) {
+    // Nothing was produced, or numbered, while nobody listened.
+    EXPECT_EQ(samples[i].header.sequence_number, i);
+  }
+  for (size_t i = 1; i < samples.size(); ++i) {
+    const auto &a = samples[i - 1];
+    const auto &b = samples[i];
+    ASSERT_GT(b.header.timestamp, a.header.timestamp);
+    expectPoseFollowsVelocity(
+        a, b,
+        static_cast<double>(b.header.timestamp - a.header.timestamp) * 1e-9);
+  }
+}
+
+TEST(SimWheelOdometry, YawIsNotWrapped) {
+  constexpr uint64_t kStep = 1'000'000'000ULL;
+  auto previous = msensor::SimWheelOdometry::motionAt(0);
+  EXPECT_EQ(previous.x, 0.0);
+  EXPECT_EQ(previous.y, 0.0);
+  EXPECT_EQ(previous.yaw, 0.0);
+  for (uint64_t i = 1; i <= 60; ++i) { // more than two circles
+    const auto next = msensor::SimWheelOdometry::motionAt(i * kStep);
+    expectPoseFollowsVelocity(previous, next, 1.0);
+    previous = next;
+  }
+  EXPECT_GT(previous.yaw, 4 * std::numbers::pi);
 }

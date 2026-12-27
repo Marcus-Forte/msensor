@@ -1,5 +1,6 @@
 #include "IFileMock.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
+#include "msensor/conversions/wheel_odometry_conversions.hh"
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "msensor/recorder/scan_recorder.hh"
@@ -129,6 +130,7 @@ TEST_F(TestRecorder, records_nothing_before_start_or_after_stop) {
   // StrictMock: any write()/flush() call would fail the test.
   recorder_->record(Scan3DI{});
   recorder_->record(IMUData{});
+  recorder_->record(WheelOdometry{});
 
   EXPECT_CALL(*file_mock_, open(testing::_));
   // From stop(); the fixture expects the destructor's close().
@@ -533,4 +535,47 @@ TEST(CameraRecording, NextSensorStampLooksPastFramesWithoutMovingThePlayer) {
   std::filesystem::resize_file(path, std::filesystem::file_size(path) / 3);
   ScanPlayer damaged(path);
   EXPECT_FALSE(damaged.nextSensorStamp().has_value());
+}
+
+// The bytes on disk are a file format: this pins the entry kind, the field
+// numbers and their types.
+TEST(WheelOdometryRecording, EntryBytesAreFixed) {
+  ScratchDir dir;
+  const auto path = dir / "odometry.pbscan";
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.start(path.string());
+    recorder.record(
+        WheelOdometry{Header{10, 7}, 1.0, -2.0, 0.5, 1.0F, -2.0F, 0.5F});
+  }
+  std::ifstream in(path, std::ios::binary);
+  const std::string content((std::istreambuf_iterator<char>(in)), {});
+  const std::vector<uint8_t> expected{
+      0x22, 48,                                  // wheel_odometry = 4
+      0x0A, 4,    0x08, 10, 0x10, 7,             // header = 1
+      0x11, 0,    0,    0,  0,    0, 0, 0xF0, 0x3F, // x = 2, double
+      0x19, 0,    0,    0,  0,    0, 0, 0x00, 0xC0, // y = 3, double
+      0x21, 0,    0,    0,  0,    0, 0, 0xE0, 0x3F, // yaw = 4, double
+      0x2D, 0,    0,    0x80, 0x3F,              // vx = 5, float
+      0x35, 0,    0,    0x00, 0xC0,              // vy = 6, float
+      0x3D, 0,    0,    0x00, 0x3F,              // yaw_rate = 7, float
+  };
+  ASSERT_EQ(content.size(), sizeof(uint64_t) + expected.size());
+  EXPECT_EQ(content.substr(sizeof(uint64_t)),
+            std::string(expected.begin(), expected.end()));
+}
+
+TEST(WheelOdometryRecording, NextSensorStampFindsIt) {
+  ScratchDir dir;
+  const auto path = dir / "ahead_odometry.pbscan";
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.start(path.string());
+    recorder.record(sensors::CameraStreamReply{});
+    recorder.record(WheelOdometry{.header = {30, 0}});
+    recorder.record(makeImu(1));
+  }
+  ScanPlayer player(path);
+  EXPECT_TRUE(player.contains(sensors::RecordingEntry::kWheelOdometry));
+  EXPECT_EQ(player.nextSensorStamp(), 30U);
 }

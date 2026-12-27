@@ -1,5 +1,6 @@
 #include "msensor/recorder/scan_recorder.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
+#include "msensor/conversions/wheel_odometry_conversions.hh"
 #include "msensor/timing/timing.hh"
 #include "recording.pb.h"
 #include <stdexcept>
@@ -10,7 +11,8 @@ ScanRecorder::ScanRecorder(const std::shared_ptr<IFile> &file)
     : record_file_{file},
       scan_entry_{std::make_unique<sensors::RecordingEntry>()},
       imu_entry_{std::make_unique<sensors::RecordingEntry>()},
-      camera_entry_{std::make_unique<sensors::RecordingEntry>()} {}
+      camera_entry_{std::make_unique<sensors::RecordingEntry>()},
+      wheel_odometry_entry_{std::make_unique<sensors::RecordingEntry>()} {}
 
 ScanRecorder::~ScanRecorder() { record_file_->close(); }
 
@@ -50,6 +52,15 @@ void ScanRecorder::record(const sensors::CameraStreamReply &frame) {
   }
   camera_entry_->mutable_camera()->CopyFrom(frame);
   append(*camera_entry_);
+}
+
+void ScanRecorder::record(const WheelOdometry &odometry) {
+  std::lock_guard lock(mutex_);
+  if (!has_started_) {
+    return;
+  }
+  toProtobuf(odometry, *wheel_odometry_entry_->mutable_wheel_odometry());
+  append(*wheel_odometry_entry_);
 }
 
 void ScanRecorder::append(const sensors::RecordingEntry &entry) {

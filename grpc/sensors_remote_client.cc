@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "msensor/conversions/lidar_imu_conversions.hh"
+#include "msensor/conversions/wheel_odometry_conversions.hh"
 #include "msensor/log/log.hh"
 #include "remote_stream.hh"
 #include "sensors_remote_client.hh"
@@ -19,6 +20,7 @@ SensorsRemoteClient::SensorsRemoteClient(const std::string &remote_ip,
   channel_ = grpc::CreateChannel(remote_ip, grpc::InsecureChannelCredentials());
   lidar_stub_ = sensors::LidarService::NewStub(channel_);
   imu_stub_ = sensors::ImuService::NewStub(channel_);
+  wheel_odometry_stub_ = sensors::WheelOdometryService::NewStub(channel_);
 }
 
 void SensorsRemoteClient::init() {}
@@ -31,6 +33,15 @@ void SensorsRemoteClient::setScanCallback(ScanCallback callback) {
 
 void SensorsRemoteClient::setImuCallback(ImuCallback callback) {
   imu_callback_.setCallback(std::move(callback));
+}
+
+void SensorsRemoteClient::setWheelOdometryCallback(
+    WheelOdometryCallback callback) {
+  if (callback && !options_.wheel_odometry) {
+    log::warn("A wheel odometry callback is set, but the client was created "
+              "without RemoteClientOptions::wheel_odometry: it gets nothing.");
+  }
+  wheel_odometry_callback_.setCallback(std::move(callback));
 }
 
 SensorsRemoteClient::~SensorsRemoteClient() { stop(); }
@@ -100,11 +111,40 @@ void SensorsRemoteClient::start() {
           imu_callback_.emit(std::move(sample));
         });
   });
+
+  if (!options_.wheel_odometry) {
+    return;
+  }
+  wheel_odometry_reader_thread_ = std::jthread([this](std::stop_token st) {
+    sensors::WheelOdometryStreamRequest request;
+    request.set_max_queued_samples(options_.wheel_odometry_queue_size);
+    LossTracker loss("wheel odometry", lost_wheel_odometry_samples_);
+    detail::OptionalStreamEnd stream_end(
+        "Wheel odometry not available",
+        "The server has no wheel odometry: none is received from it");
+    readLoop<sensors::WheelOdometry>(
+        st, ctx_m_, wheel_odometry_ctx_, "wheel odometry",
+        [&](grpc::ClientContext *ctx) {
+          return wheel_odometry_stub_->getWheelOdometry(ctx, request);
+        },
+        [&] { loss.reconnected(); },
+        [&](const sensors::WheelOdometry &msg) {
+          stream_end.delivered();
+          last_wheel_odometry_ns_.store(steadyNowNs(),
+                                        std::memory_order_relaxed);
+          loss.observe(msg.header().sequence_number());
+          wheel_odometry_callback_.emit(fromProtobuf(msg));
+        },
+        [&](const char *name, const grpc::Status &status) {
+          stream_end(name, status);
+        });
+  });
 }
 
 void SensorsRemoteClient::stop() {
   read_thread_.request_stop();
   imu_reader_thread_.request_stop();
+  wheel_odometry_reader_thread_.request_stop();
   {
     // Unblock readers waiting on a silent stream.
     std::lock_guard lock(ctx_m_);
@@ -114,12 +154,18 @@ void SensorsRemoteClient::stop() {
     if (imu_ctx_) {
       imu_ctx_->TryCancel();
     }
+    if (wheel_odometry_ctx_) {
+      wheel_odometry_ctx_->TryCancel();
+    }
   }
   if (read_thread_.joinable()) {
     read_thread_.join();
   }
   if (imu_reader_thread_.joinable()) {
     imu_reader_thread_.join();
+  }
+  if (wheel_odometry_reader_thread_.joinable()) {
+    wheel_odometry_reader_thread_.join();
   }
 }
 

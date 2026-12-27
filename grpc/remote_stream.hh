@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <mutex>
 #include <stop_token>
+#include <string>
+#include <utility>
 
 #include "msensor/log/log.hh"
 #include "sequence_gap_counter.hh"
@@ -76,6 +78,39 @@ inline void logStreamEnd(const char *name, const grpc::Status &status) {
     log::warn("Unable to read remote {}: {}", name, status.error_message());
   }
 }
+
+/// An `on_end` for a stream many servers do not have: says once that the server
+/// has none, instead of every retry, and logs other ends as logStreamEnd does.
+class OptionalStreamEnd {
+public:
+  /// `unavailable_message` is what a server without the sensor answers;
+  /// `absence` is the warning to log then.
+  OptionalStreamEnd(std::string unavailable_message, std::string absence)
+      : unavailable_message_(std::move(unavailable_message)),
+        absence_(std::move(absence)) {}
+
+  /// The stream delivers: a later absence is news again.
+  void delivered() noexcept { reported_ = false; }
+
+  void operator()(const char *name, const grpc::Status &status) {
+    // "UNAVAILABLE" alone also means an unreachable server, so the message
+    // decides. An older server does not have the service at all.
+    const bool absent =
+        status.error_code() == grpc::StatusCode::UNIMPLEMENTED ||
+        status.error_message() == unavailable_message_;
+    if (!absent) {
+      logStreamEnd(name, status);
+    } else if (!reported_) {
+      log::warn("{} (still asking once a second).", absence_);
+      reported_ = true;
+    }
+  }
+
+private:
+  std::string unavailable_message_;
+  std::string absence_;
+  bool reported_ = false;
+};
 
 /// Opens a stream, forwards every message to `on_msg`, and reopens the stream
 /// after a delay when it ends. `active` always points at the live context (or

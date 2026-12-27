@@ -27,6 +27,8 @@ struct QueueLimits {
 
 /// IMU: every sample matters to a SLAM; 200 is about 1 s at 200 Hz.
 inline constexpr QueueLimits kImuQueueLimits{200, 4000};
+/// Wheel odometry: small samples at up to a few hundred Hz, like the IMU's.
+inline constexpr QueueLimits kWheelOdometryQueueLimits{200, 4000};
 /// LiDAR: a Mid360 scan of 9600 points is roughly 150 KiB in memory.
 inline constexpr QueueLimits kLidarQueueLimits{1, 64};
 /// Camera: latest wins; a viewer has no use for old frames.

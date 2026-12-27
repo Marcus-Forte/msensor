@@ -48,6 +48,7 @@ public:
     bool lidar = false;
     bool imu = false;
     bool camera = false;
+    bool wheel_odometry = false; ///< The only source of it so far.
   } sim;
 
   /// Throws std::runtime_error if the file cannot be read or parsed, or a

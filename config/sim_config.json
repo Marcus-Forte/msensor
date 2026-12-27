@@ -6,6 +6,7 @@
   "sim": {
     "lidar": true,
     "imu": true,
-    "camera": true
+    "camera": true,
+    "wheel_odometry": true
   }
 }

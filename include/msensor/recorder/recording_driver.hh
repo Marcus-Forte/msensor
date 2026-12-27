@@ -3,6 +3,7 @@
 #include "msensor/interface/CallbackSlot.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
+#include "msensor/interface/IWheelOdometry.hh"
 #include "msensor/recorder/scan_player.hh"
 
 #include <atomic>
@@ -16,15 +17,17 @@
 namespace msensor {
 
 /**
- * @brief Replays a recorded sensor file as push-based LiDAR and IMU sources,
- * and hands out its camera frames (see RecordingCamera for them as an ICamera).
+ * @brief Replays a recorded sensor file as push-based LiDAR, IMU and wheel
+ * odometry sources, and hands out its camera frames (see RecordingCamera for
+ * them as an ICamera).
  *
  * Entries are emitted in file order from a dedicated thread and paced against
  * the recorded timestamps scaled by a speed multiplier:
  *   - speed == 1.0: real time,
  *   - speed > 1.0 : faster than real time,
  *   - speed == 0.0: as fast as the recording can be read (no pacing).
- * The pacing clock is that of the LiDAR and IMU stamps. The camera may be on
+ * The pacing clock is that of the LiDAR and IMU stamps, which the wheel
+ * odometry must share: "LiDAR/IMU" below includes it. The camera may be on
  * another clock (a sensor host stamps frames with its own, a Mid360 with the
  * device's), so a frame's stamp is only compared with other frames' stamps: a
  * frame keeps its distance from the frame before it, within the limits of the
@@ -41,7 +44,9 @@ namespace msensor {
  * Callbacks run on the playback thread and receive ownership of each sample;
  * a scan is converted once and moved to the consumer, never copied.
  */
-class RecordingSensorDriver : public ILidar, public IImu {
+class RecordingSensorDriver : public ILidar,
+                              public IImu,
+                              public IWheelOdometry {
 public:
   explicit RecordingSensorDriver(const std::filesystem::path &file,
                                  double speed = 1.0,
@@ -55,6 +60,7 @@ public:
 
   void setScanCallback(ScanCallback callback) override;
   void setImuCallback(ImuCallback callback) override;
+  void setWheelOdometryCallback(WheelOdometryCallback callback) override;
 
   /// Consumer of the recorded camera frames, as stored: the message a
   /// CameraService streams. Same contract as the callbacks above.
@@ -63,6 +69,8 @@ public:
 
   /// True if the recording holds camera frames.
   bool hasCameraFrames() const noexcept { return has_camera_frames_; }
+  /// True if the recording holds wheel odometry.
+  bool hasWheelOdometry() const noexcept { return has_wheel_odometry_; }
 
   /// Pause or resume entry emission. Pacing excludes time spent paused.
   void setPaused(bool paused);
@@ -85,6 +93,7 @@ private:
 
   ScanPlayer player_;
   const bool has_camera_frames_;
+  const bool has_wheel_odometry_;
   std::atomic<double> speed_;
   std::jthread thread_;
 
@@ -95,6 +104,7 @@ private:
 
   CallbackSlot<Scan3DI> scan_callback_;
   CallbackSlot<IMUData> imu_callback_;
+  CallbackSlot<WheelOdometry> wheel_odometry_callback_;
   CallbackSlot<sensors::CameraStreamReply> camera_callback_;
 
   std::atomic<bool> started_{false};

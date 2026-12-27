@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
   size_t nr_imu_entries = 0;
   size_t nr_scan_entries = 0;
   size_t nr_camera_entries = 0;
+  size_t nr_wheel_odometry_entries = 0;
 
   while (player.next()) {
     const auto &entry = player.getLastEntry();
@@ -55,11 +56,16 @@ int main(int argc, char **argv) {
       nr_camera_entries++;
       break;
 
+    case sensors::RecordingEntry::kWheelOdometry:
+      nr_wheel_odometry_entries++;
+      break;
+
     default:
       break;
     }
   }
 
-  std::cout << std::format("Scans: {}, Imu: {}, Camera: {}\n", nr_scan_entries,
-                           nr_imu_entries, nr_camera_entries);
+  std::cout << std::format(
+      "Scans: {}, Imu: {}, Camera: {}, Wheel odometry: {}\n", nr_scan_entries,
+      nr_imu_entries, nr_camera_entries, nr_wheel_odometry_entries);
 }

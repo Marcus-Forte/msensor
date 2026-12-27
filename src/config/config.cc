@@ -222,6 +222,8 @@ Config Config::fromFile(const std::filesystem::path &config_path) {
     config.sim.imu = readBoolMember(*sim, "imu", config.sim.imu, "sim");
     config.sim.camera =
         readBoolMember(*sim, "camera", config.sim.camera, "sim");
+    config.sim.wheel_odometry = readBoolMember(
+        *sim, "wheel_odometry", config.sim.wheel_odometry, "sim");
   }
 
   return config;
