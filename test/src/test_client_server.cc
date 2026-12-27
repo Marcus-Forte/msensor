@@ -10,6 +10,7 @@
 #include "msensor/recorder/recording_camera.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "msensor/recorder/scan_recorder.hh"
+#include "msensor/wheel_odometry/sim_wheel_odometry.hh"
 #include "msensor_server.hh"
 #include "recording.pb.h"
 #include "remote_camera_client.hh"
@@ -18,6 +19,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 #include <mutex>
@@ -82,6 +84,7 @@ TEST_F(TestClientServer, StreamsScansAndImuToClient) {
     std::unique_lock lock(m);
     ASSERT_TRUE(cv.wait_for(lock, 5s, [&] { return got_scan && got_imu; }));
   }
+  client->stop(); // its callbacks use the locals above
   EXPECT_EQ(scan.points.size(), 2000u);
   EXPECT_GT(scan.header.timestamp, 0u);
 }
@@ -238,7 +241,9 @@ TEST_F(TestClientServer, MissingSensorsReportUnavailableWithoutCrashing) {
 namespace {
 
 /// Emits exactly the samples a test pushes, like a driver's sampling thread.
-class FeedSensor : public msensor::ILidar, public msensor::IImu {
+class FeedSensor : public msensor::ILidar,
+                   public msensor::IImu,
+                   public msensor::IWheelOdometry {
 public:
   void init() override {}
   void startSampling() override {}
@@ -249,14 +254,20 @@ public:
   void setImuCallback(ImuCallback callback) override {
     imus_.setCallback(std::move(callback));
   }
+  void setWheelOdometryCallback(WheelOdometryCallback callback) override {
+    odometry_.setCallback(std::move(callback));
+  }
+  bool hasOdometryConsumer() const { return odometry_.hasCallback(); }
   bool hasScanConsumer() const { return scans_.hasCallback(); }
   bool hasImuConsumer() const { return imus_.hasCallback(); }
   void push(msensor::Scan3DI scan) { scans_.emit(std::move(scan)); }
   void push(msensor::IMUData imu) { imus_.emit(std::move(imu)); }
+  void push(msensor::WheelOdometry odometry) { odometry_.emit(odometry); }
 
 private:
   msensor::CallbackSlot<msensor::Scan3DI> scans_;
   msensor::CallbackSlot<msensor::IMUData> imus_;
+  msensor::CallbackSlot<msensor::WheelOdometry> odometry_;
 };
 
 msensor::Scan3DI makeScan(uint32_t seq, size_t points) {
@@ -772,4 +783,317 @@ TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
   EXPECT_NE(warnings[0].find("no camera"), std::string::npos);
   server.stop();
   std::filesystem::remove(path);
+}
+
+namespace {
+
+bool waitUntil(const std::function<bool()> &condition,
+               std::chrono::milliseconds limit = 10s) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+  return true;
+}
+
+msensor::WheelOdometry makeOdometry(uint32_t seq) {
+  const double d = seq / 3.0; // not representable as a float
+  return {{1'000'000'000ULL + seq, seq}, d, -d, 5 * d, 0.1F * seq, -0.2F, 0.3F};
+}
+
+bool sameOdometry(const msensor::WheelOdometry &a,
+                  const msensor::WheelOdometry &b) {
+  return a.header.timestamp == b.header.timestamp &&
+         a.header.sequence_number == b.header.sequence_number &&
+         std::memcmp(&a.x, &b.x, 3 * sizeof(double)) == 0 &&
+         std::memcmp(&a.vx, &b.vx, 3 * sizeof(float)) == 0;
+}
+
+/// The odometry a client has received.
+struct OdometryLog {
+  std::mutex m;
+  std::vector<msensor::WheelOdometry> samples;
+
+  void attach(msensor::SensorsRemoteClient &client) {
+    client.setWheelOdometryCallback([this](msensor::WheelOdometry sample) {
+      std::lock_guard lock(m);
+      samples.push_back(sample);
+    });
+  }
+  size_t size() {
+    std::lock_guard lock(m);
+    return samples.size();
+  }
+  bool endsWith(uint32_t seq) {
+    std::lock_guard lock(m);
+    return !samples.empty() && samples.back().header.sequence_number == seq;
+  }
+};
+
+/// Collects the warnings logged while it lives.
+class WarningLog {
+public:
+  WarningLog() {
+    msensor::log::setSink(
+        [this](msensor::log::Level level, std::string_view text) {
+          if (level == msensor::log::Level::warn) {
+            std::lock_guard lock(m_);
+            warnings_.emplace_back(text);
+          }
+        });
+  }
+  ~WarningLog() { msensor::log::setSink({}); }
+  std::vector<std::string> get() {
+    std::lock_guard lock(m_);
+    return warnings_;
+  }
+
+private:
+  std::mutex m_;
+  std::vector<std::string> warnings_;
+};
+
+/// Runs a client that asks for odometry against a server that has none, while
+/// `feed` supplies LiDAR and IMU, for longer than several retries.
+void expectOnlyOdometryIsMissing(const std::string &address,
+                                 FeedSensor &feed) {
+  WarningLog warnings;
+  msensor::SensorsRemoteClient client(
+      address,
+      {.scan_queue_size = 64, .imu_queue_size = 1000, .wheel_odometry = true});
+  std::atomic<uint32_t> scans{0};
+  std::atomic<uint32_t> imus{0};
+  std::atomic<uint32_t> odometry{0};
+  client.setScanCallback([&](msensor::Scan3DI) { ++scans; });
+  client.setImuCallback([&](msensor::IMUData) { ++imus; });
+  client.setWheelOdometryCallback([&](msensor::WheelOdometry) { ++odometry; });
+  client.start();
+  ASSERT_TRUE(waitUntil(
+      [&] { return feed.hasScanConsumer() && feed.hasImuConsumer(); }));
+
+  constexpr uint32_t kCount = 250; // 2.5 s: at least two retries
+  for (uint32_t i = 0; i < kCount; ++i) {
+    msensor::IMUData imu{};
+    imu.header = {1'000'000'000ULL + i, i};
+    feed.push(imu);
+    feed.push(makeScan(i, 3));
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_TRUE(waitUntil([&] { return scans == kCount && imus == kCount; }));
+  EXPECT_EQ(client.lostScans(), 0U);
+  EXPECT_EQ(client.lostImuSamples(), 0U);
+  EXPECT_TRUE(client.linkUp());
+  EXPECT_TRUE(client.lastScanAge().has_value());
+  EXPECT_EQ(odometry, 0U);
+  EXPECT_FALSE(client.lastWheelOdometryAge().has_value());
+  client.stop();
+
+  // Neither the streams that work nor the retries log anything more.
+  const auto logged = warnings.get();
+  ASSERT_EQ(logged.size(), 1U);
+  EXPECT_NE(logged[0].find("no wheel odometry"), std::string::npos);
+}
+
+} // namespace
+
+TEST(ClientServerContent, WheelOdometryArrivesCompleteAndBitExact) {
+  const std::string address = "127.0.0.1:50088";
+  constexpr uint32_t kBurst = 400;
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.wheel_odometry = feed},
+                                {.listen_address = address});
+  server.start();
+  msensor::SensorsRemoteClient client(
+      address, {.wheel_odometry = true, .wheel_odometry_queue_size = kBurst});
+  OdometryLog log;
+  log.attach(client);
+  client.start();
+  ASSERT_TRUE(waitUntil([&] { return feed->hasOdometryConsumer(); }));
+  for (uint32_t i = 0; i < kBurst; ++i) {
+    feed->push(makeOdometry(i));
+  }
+  EXPECT_TRUE(waitUntil([&] { return log.endsWith(kBurst - 1); }));
+  client.stop();
+  server.stop();
+
+  ASSERT_EQ(log.samples.size(), kBurst);
+  for (uint32_t i = 0; i < kBurst; ++i) {
+    EXPECT_TRUE(sameOdometry(log.samples[i], makeOdometry(i))) << i;
+  }
+  EXPECT_EQ(client.lostWheelOdometrySamples(), 0U);
+}
+
+// A burst into a short queue: the oldest samples go, the newest arrive in
+// order, and the client counts exactly what is missing.
+TEST(ClientServerContent, WheelOdometryQueueDropsTheOldest) {
+  const std::string address = "127.0.0.1:50089";
+  constexpr uint32_t kBurst = 20000;
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.wheel_odometry = feed},
+                                {.listen_address = address});
+  server.start();
+  msensor::SensorsRemoteClient client(
+      address, {.wheel_odometry = true, .wheel_odometry_queue_size = 4});
+  OdometryLog log;
+  log.attach(client);
+  client.start();
+  ASSERT_TRUE(waitUntil([&] { return feed->hasOdometryConsumer(); }));
+  for (uint32_t i = 0; i < kBurst; ++i) {
+    feed->push(makeOdometry(i));
+  }
+  EXPECT_TRUE(waitUntil([&] { return log.endsWith(kBurst - 1); }));
+  client.stop();
+  server.stop();
+
+  ASSERT_GE(log.samples.size(), 4U);
+  ASSERT_LT(log.samples.size(), kBurst);
+  for (size_t i = 1; i < log.samples.size(); ++i) {
+    ASSERT_GT(log.samples[i].header.sequence_number,
+              log.samples[i - 1].header.sequence_number);
+  }
+  for (uint32_t i = 0; i < 4; ++i) { // the queue's last content
+    EXPECT_EQ(log.samples[log.samples.size() - 1 - i].header.sequence_number,
+              kBurst - 1 - i);
+  }
+  const uint32_t first = log.samples.front().header.sequence_number;
+  EXPECT_EQ(client.lostWheelOdometrySamples(),
+            kBurst - first - log.samples.size());
+}
+
+TEST(SensorsServerTest, ClientCountsWheelOdometryGaps) {
+  const std::string address = "127.0.0.1:50090";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.imu = feed, .wheel_odometry = feed},
+                                {.listen_address = address});
+  server.start();
+  msensor::SensorsRemoteClient client(address, {.wheel_odometry = true});
+  OdometryLog log;
+  log.attach(client);
+  EXPECT_FALSE(client.lastWheelOdometryAge().has_value());
+  client.start();
+  ASSERT_TRUE(waitUntil([&] { return feed->hasOdometryConsumer(); }));
+  // 100 means nothing, 100 -> 103 loses 2, 103 -> 1 is a restart, 1 -> 5
+  // loses 3.
+  const std::vector<uint32_t> sent{100, 103, 1, 5};
+  for (const uint32_t seq : sent) {
+    feed->push(makeOdometry(seq));
+  }
+  EXPECT_TRUE(waitUntil([&] { return log.size() == sent.size(); }));
+  EXPECT_EQ(client.lostWheelOdometrySamples(), 5U);
+  EXPECT_EQ(client.lostImuSamples(), 0U);
+  EXPECT_TRUE(client.lastWheelOdometryAge().has_value());
+  EXPECT_FALSE(client.lastImuAge().has_value());
+  client.stop();
+  server.stop();
+}
+
+TEST(SensorsServerTest, AClientThatDoesNotAskGetsNoWheelOdometryStream) {
+  const std::string address = "127.0.0.1:50091";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server(
+      {.imu = feed, .lidar = feed, .wheel_odometry = feed},
+      {.listen_address = address});
+  server.start();
+  WarningLog warnings;
+  msensor::SensorsRemoteClient client(address);
+  client.start();
+  ASSERT_TRUE(waitUntil(
+      [&] { return feed->hasScanConsumer() && feed->hasImuConsumer(); }));
+  std::this_thread::sleep_for(300ms);
+  EXPECT_FALSE(feed->hasOdometryConsumer());
+  EXPECT_TRUE(warnings.get().empty());
+  // A callback without the option is a mistake worth a word.
+  client.setWheelOdometryCallback([](msensor::WheelOdometry) {});
+  EXPECT_EQ(warnings.get().size(), 1U);
+  client.stop();
+  server.stop();
+}
+
+TEST(SensorsServerTest, AServerWithoutAWheelOdometrySourceDisturbsNothing) {
+  const std::string address = "127.0.0.1:50092";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.imu = feed, .lidar = feed},
+                                {.listen_address = address});
+  server.start();
+  expectOnlyOdometryIsMissing(address, *feed);
+  server.stop();
+}
+
+// A server from before the service existed answers UNIMPLEMENTED.
+TEST(SensorsServerTest, AnOlderServerWithoutTheServiceDisturbsNothing) {
+  const std::string address = "127.0.0.1:50093";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::LidarServiceImpl lidar(feed);
+  msensor::ImuServiceImpl imu(feed);
+  grpc::ServerBuilder builder;
+  builder.AddListeningPort(address, grpc::InsecureServerCredentials());
+  builder.RegisterService(&lidar);
+  builder.RegisterService(&imu);
+  const auto server = builder.BuildAndStart();
+  ASSERT_TRUE(server);
+  expectOnlyOdometryIsMissing(address, *feed);
+  server->Shutdown(std::chrono::system_clock::now() + 1s);
+}
+
+// The whole way: simulator, server, client, recorder, player, server, client.
+TEST(SensorsServerTest, RecordedWheelOdometryIsServedAgainUnchanged) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("msensor_grpc_odometry_" + std::to_string(::getpid()) +
+                     ".pbscan");
+  const msensor::RemoteClientOptions options{
+      .wheel_odometry = true, .wheel_odometry_queue_size = 4000};
+  std::vector<msensor::WheelOdometry> live;
+  {
+    const std::string address = "127.0.0.1:50094";
+    auto sim = std::make_shared<msensor::SimWheelOdometry>();
+    msensor::SensorsServer server({.wheel_odometry = sim},
+                                  {.listen_address = address});
+    server.start();
+    sim->startSampling();
+    msensor::ScanRecorder recorder(std::make_shared<msensor::File>());
+    recorder.start(path.string());
+    msensor::SensorsRemoteClient client(address, options);
+    std::atomic<size_t> count{0};
+    client.setWheelOdometryCallback([&](msensor::WheelOdometry sample) {
+      recorder.record(sample);
+      live.push_back(sample);
+      ++count;
+    });
+    client.start();
+    EXPECT_TRUE(waitUntil([&] { return count >= 25; }));
+    client.stop();
+    server.stop();
+    sim->stopSampling();
+  }
+
+  const std::string address = "127.0.0.1:50095";
+  auto driver =
+      std::make_shared<msensor::RecordingSensorDriver>(path, 1.0, true);
+  ASSERT_TRUE(driver->hasWheelOdometry());
+  auto bus = std::make_shared<msensor::SensorBus>(
+      msensor::Sensors{.wheel_odometry = driver});
+  msensor::SensorsServer server({.listen_address = address}, bus);
+  server.start();
+  driver->startSampling(); // paused until the client is there
+  msensor::SensorsRemoteClient client(address, options);
+  OdometryLog replayed;
+  replayed.attach(client);
+  client.start();
+  // attached(), not subscriberCount(): the subscriber is counted before the
+  // topic is the driver's callback, and a sample in between would be lost.
+  EXPECT_TRUE(waitUntil([&] { return bus->wheel_odometry()->attached(); }));
+  driver->setPaused(false);
+  EXPECT_TRUE(waitUntil([&] { return replayed.size() >= live.size(); }));
+  client.stop();
+  driver->stopSampling();
+  server.stop();
+  std::filesystem::remove(path);
+
+  ASSERT_EQ(replayed.samples.size(), live.size());
+  for (size_t i = 0; i < live.size(); ++i) {
+    EXPECT_TRUE(sameOdometry(replayed.samples[i], live[i])) << i;
+  }
 }

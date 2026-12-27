@@ -422,3 +422,42 @@ TEST(SensorBus, KeepsTheDriversAliveForItsSubscribers) {
   sub.reset();
   EXPECT_TRUE(weak.expired());
 }
+
+TEST(SensorBus, WheelOdometryTopicFansOutAndDropsTheOldest) {
+  struct FakeOdometry : msensor::IWheelOdometry {
+    msensor::CallbackSlot<msensor::WheelOdometry> slot;
+    void startSampling() override {}
+    void stopSampling() override {}
+    void setWheelOdometryCallback(WheelOdometryCallback cb) override {
+      slot.setCallback(std::move(cb));
+    }
+  };
+  auto odometry = std::make_shared<FakeOdometry>();
+  EXPECT_EQ(msensor::SensorBus(msensor::Sensors{}).wheel_odometry(), nullptr);
+  msensor::SensorBus bus(msensor::Sensors{.wheel_odometry = odometry});
+  EXPECT_EQ(bus.imu(), nullptr);
+  ASSERT_NE(bus.wheel_odometry(), nullptr);
+  EXPECT_FALSE(odometry->slot.hasCallback());
+  {
+    auto deep = bus.wheel_odometry()->subscribe(10);
+    auto shallow = bus.wheel_odometry()->subscribe(2);
+    EXPECT_TRUE(odometry->slot.hasCallback());
+    for (uint32_t i = 0; i < 5; ++i) {
+      msensor::WheelOdometry sample;
+      sample.header = {100 + i, i};
+      sample.x = 0.1 * i;
+      odometry->slot.emit(sample);
+    }
+    EXPECT_EQ(deep->size(), 5U);
+    EXPECT_EQ(deep->dropped(), 0U);
+    EXPECT_EQ(shallow->dropped(), 3U);
+    for (const uint32_t seq : {3U, 4U}) {
+      const auto got = shallow->tryPop();
+      ASSERT_TRUE(got);
+      EXPECT_EQ(got->header.sequence_number, seq);
+      EXPECT_EQ(got->x, 0.1 * seq);
+    }
+    EXPECT_FALSE(shallow->tryPop());
+  }
+  EXPECT_FALSE(odometry->slot.hasCallback());
+}

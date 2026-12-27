@@ -2,7 +2,7 @@
 
 C++23 sensor driver framework exposed over gRPC (port 50051). Its main consumer is mslam, which takes it as a submodule: the gRPC client, the Mid360 driver, the config reader and the recordings.
 
-Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/sub bus in `include/msensor/bus/` (header-only); drivers in `src/<type>/` (lidar, imu, camera, plus `sim_*`); config → drivers in `src/factory/`; gRPC client and services in `grpc/`; recordings in `src/recorder/`; apps in `src/apps/`; protos in `proto/`.
+Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/sub bus in `include/msensor/bus/` (header-only); drivers in `src/<type>/` (lidar, imu, camera, plus `sim_*`; wheel_odometry has only the simulator); config → drivers in `src/factory/`; gRPC client and services in `grpc/`; recordings in `src/recorder/`; apps in `src/apps/`; protos in `proto/`.
 
 - `README.md`: usage, config keys, CMake targets, client, recording.
 - `docs/arch.md`: architecture with Mermaid diagrams, losses, `.pbscan` format, clocks. `docs/sampling-threads.md`: which thread runs what, stream queues and drops.
@@ -34,7 +34,7 @@ Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/
 - A driver without a consumer does no work and consumes no sequence numbers, except the RPLidar and the Mid360's IMU.
 - `SamplingThread` must be the last member of a driver, so it is joined before the members its loop uses are destroyed.
 - IMU acceleration is in g, not m/s².
-- `OpenCvCamera` stamps with the host's wall clock (the capture time, when the pipeline's source is live) and a Mid360 with its own, which matches only while it follows the host over PTP; msensor does not check that. The other drivers stamp with the monotonic clock. `RecordingSensorDriver` paces by the LiDAR/IMU clock and places a frame by its distance from the previous one; do not compare the two clocks (`recording_driver.hh`).
+- `OpenCvCamera` stamps with the host's wall clock (the capture time, when the pipeline's source is live) and a Mid360 with its own, which matches only while it follows the host over PTP; msensor does not check that. The other drivers stamp with the monotonic clock. Wheel odometry must be on the LiDAR/IMU clock. `RecordingSensorDriver` paces by that clock and places a frame by its distance from the previous one; do not compare the two clocks (`recording_driver.hh`).
 - The Livox SDK may call a control callback late, twice, never, or after `LivoxLidarSdkUninit()`; see `control()` in `src/lidar/mid360.cc`. `test_mid360` replaces the SDK at link time.
 - mslam relies on `SensorsRemoteClient` counting losses without changing delivery, and on `linkUp()` / `lastScanAge()` telling an idle server from an unreachable one.
 - Runtime image: `debian:sid-slim`, because its `libstdc++6` must match the build image's GCC; do not copy libstdc++ from the build stage. The Dockerfile copies `/usr/local/lib/aarch64-linux-gnu/`, so it only builds for arm64 as it is.

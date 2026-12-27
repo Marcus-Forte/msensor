@@ -9,5 +9,5 @@ if(MSENSOR_BUILD_PUBLISHER)
     PUBLIC msensor::config msensor::interface
     PRIVATE msensor::icm20948 msensor::mid360_factory msensor::rp_lidar
             msensor::opencv_camera msensor::sim_imu
-            msensor::sim_lidar msensor::sim_camera)
+            msensor::sim_lidar msensor::sim_camera msensor::sim_wheel_odometry)
 endif()

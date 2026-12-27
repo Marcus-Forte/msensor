@@ -1,11 +1,13 @@
 #include "msensor/conversions/camera_conversions.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
+#include "msensor/conversions/wheel_odometry_conversions.hh"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -224,4 +226,33 @@ TEST(CameraConversion, FrameWithoutBytesSendsNoStaleImage) {
   EXPECT_TRUE(reply.image_data().empty());
   EXPECT_EQ(reply.width(), 0U);
   EXPECT_EQ(reply.header().sequence_number(), 9U);
+}
+
+// Through the wire bytes and back, bit for bit: the doubles must not pass
+// through a float, and a reused message must not keep old values.
+TEST(WheelOdometryConversion, RoundTripIsBitExact) {
+  const std::vector<msensor::WheelOdometry> samples{
+      {{1'700'000'000'123'456'789ULL, 0xFFFFFFFFU},
+       1234.000000001,
+       -0.1,
+       1.0e4 / 3.0, // many turns: yaw is not wrapped
+       0.1F,
+       -0.2F,
+       0.3F},
+      {{1, 1}, std::numeric_limits<double>::denorm_min(), -0.0,
+       std::numeric_limits<double>::max(), -0.0F,
+       std::numeric_limits<float>::denorm_min(), 0.0F},
+      {}, // all zero
+  };
+  sensors::WheelOdometry msg; // reused
+  for (const auto &in : samples) {
+    msensor::toProtobuf(in, msg);
+    sensors::WheelOdometry received;
+    ASSERT_TRUE(received.ParseFromString(msg.SerializeAsString()));
+    const msensor::WheelOdometry out = msensor::fromProtobuf(received);
+    EXPECT_EQ(out.header.timestamp, in.header.timestamp);
+    EXPECT_EQ(out.header.sequence_number, in.header.sequence_number);
+    EXPECT_EQ(std::memcmp(&out.x, &in.x, 3 * sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&out.vx, &in.vx, 3 * sizeof(float)), 0);
+  }
 }

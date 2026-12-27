@@ -1,0 +1,4 @@
+add_library(msensor_sim_wheel_odometry
+sim_wheel_odometry.cc)
+add_library(msensor::sim_wheel_odometry ALIAS msensor_sim_wheel_odometry)
+target_link_libraries(msensor_sim_wheel_odometry msensor::interface)

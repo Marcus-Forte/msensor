@@ -1,6 +1,7 @@
 #include "msensor/recorder/recording_driver.hh"
 
 #include "msensor/conversions/lidar_imu_conversions.hh"
+#include "msensor/conversions/wheel_odometry_conversions.hh"
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,8 @@ RecordingSensorDriver::RecordingSensorDriver(const std::filesystem::path &file,
                                              double speed, bool start_paused)
     : player_(file),
       has_camera_frames_(player_.contains(sensors::RecordingEntry::kCamera)),
+      has_wheel_odometry_(
+          player_.contains(sensors::RecordingEntry::kWheelOdometry)),
       speed_(speed), paused_(start_paused) {
   if (!std::isfinite(speed) || speed < 0.0) {
     throw std::invalid_argument("Playback speed must be non-negative");
@@ -43,6 +46,11 @@ void RecordingSensorDriver::setScanCallback(ScanCallback callback) {
 
 void RecordingSensorDriver::setImuCallback(ImuCallback callback) {
   imu_callback_.setCallback(std::move(callback));
+}
+
+void RecordingSensorDriver::setWheelOdometryCallback(
+    WheelOdometryCallback callback) {
+  wheel_odometry_callback_.setCallback(std::move(callback));
 }
 
 void RecordingSensorDriver::setRecordedFrameCallback(
@@ -115,8 +123,8 @@ void RecordingSensorDriver::run(std::stop_token st) {
   uint64_t origin_ns = 0;
   bool have_emitted_timestamp = false;
   uint64_t last_emitted_timestamp_ns = 0; // on the pacing clock
-  // The pacing clock is the LiDAR/IMU one, but until their first entry it is
-  // the camera's.
+  // The pacing clock is the LiDAR/IMU one (wheel odometry shares it), but until
+  // their first entry it is the camera's.
   bool camera_clock = false;
   // The last camera frame: its own stamp, and when it was due on the pacing
   // clock.
@@ -229,6 +237,9 @@ void RecordingSensorDriver::run(std::stop_token st) {
     case sensors::RecordingEntry::kImu:
       timestamp_ns = entry.imu().header().timestamp();
       break;
+    case sensors::RecordingEntry::kWheelOdometry:
+      timestamp_ns = entry.wheel_odometry().header().timestamp();
+      break;
     case sensors::RecordingEntry::kCamera:
       timestamp_ns = frame_due(entry.camera().header().timestamp());
       break;
@@ -323,6 +334,9 @@ void RecordingSensorDriver::run(std::stop_token st) {
       break;
     case sensors::RecordingEntry::kImu:
       imu_callback_.emit(fromProtobuf(entry.imu()));
+      break;
+    case sensors::RecordingEntry::kWheelOdometry:
+      wheel_odometry_callback_.emit(fromProtobuf(entry.wheel_odometry()));
       break;
     case sensors::RecordingEntry::kCamera:
       camera_callback_.emit(entry.camera());

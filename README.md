@@ -1,14 +1,15 @@
 # msensor
 
-A C++23 sensor driver framework that serves LiDAR, IMU and camera data over gRPC.
+A C++23 sensor driver framework that serves LiDAR, IMU, camera and wheel odometry data over gRPC.
 
-Drivers implement small abstract interfaces (`ILidar`, `IImu`, `ICamera`) and know nothing about gRPC. The remote client and the recording player implement `ILidar` and `IImu` too, so a consumer uses the same code for a local, a remote or a recorded sensor.
+Drivers implement small abstract interfaces (`ILidar`, `IImu`, `ICamera`, `IWheelOdometry`) and know nothing about gRPC. The remote client and the recording player implement all but `ICamera` too, so a consumer uses the same code for a local, a remote or a recorded sensor.
 
 | Sensor | Drivers |
 | --- | --- |
 | LiDAR | Livox Mid360, RPLidar, simulator |
 | IMU | Mid360 (built in), ICM20948, simulator |
 | Camera | Any GStreamer pipeline, e.g. libcamera; simulator |
+| Wheel odometry | Simulator only; there is no driver for real wheels yet |
 
 More documentation:
 
@@ -70,6 +71,7 @@ uv run client.py --server localhost:50051   # add --lidar, --imu or --camera to 
 | `camera.encoding` | `"raw"` | `"jpeg"` if the pipeline already delivers JPEG, which is then passed through |
 | `camera.jpeg_quality` | `85` | 0 to 100, for raw and simulated frames |
 | `sim.lidar`, `sim.imu`, `sim.camera` | `false` | Use the simulator instead of the hardware |
+| `sim.wheel_odometry` | `false` | Simulated wheel odometry: a robot driving a circle |
 
 An enabled LiDAR or IMU that cannot be set up is fatal. Two problems are only logged, and the other sensors run: an RPLidar whose device does not exist, and a camera pipeline that does not start.
 
@@ -99,7 +101,16 @@ client.setImuCallback([](msensor::IMUData imu) { /* ... */ });   // acceleration
 client.start();
 ```
 
-The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`). The queue sizes say how far it may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
+Wheel odometry is opt-in, so a client that does not ask for it has no extra stream:
+
+```cpp
+msensor::SensorsRemoteClient client("sensor-host:50051", {.wheel_odometry = true});
+client.setWheelOdometryCallback([](msensor::WheelOdometry odometry) { /* pose in m and rad */ });
+```
+
+A server without wheel odometry leaves the other streams as they are; the client logs it once and keeps asking.
+
+The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`, `lostWheelOdometrySamples()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`, `lastWheelOdometryAge()`). The queue sizes say how far it may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
 
 Clients in other languages can be generated from `proto/`.
 
@@ -131,7 +142,7 @@ Record on the sensor host, which keeps the network out of the path:
 remote_recorder -a localhost:50051 -o run.pbscan
 ```
 
-It stores LiDAR and IMU, and camera frames with `--camera` (about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
+It stores LiDAR, IMU and wheel odometry (if the server has it), and camera frames with `--camera` (about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
 
 `playback_publisher -f run.pbscan` serves the file with the original timing. It starts paused; press Space, or pass `--autoplay` when there is no terminal. The other keys are `r` (rewind) and Right/Left (faster/slower).
 

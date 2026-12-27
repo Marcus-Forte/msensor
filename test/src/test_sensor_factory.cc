@@ -38,28 +38,34 @@ int missingI2cBus() {
 
 TEST(SensorFactory, SimulatorsDeliverData) {
   msensor::Config config;
-  config.sim = {.lidar = true, .imu = true, .camera = true};
+  config.sim = {.lidar = true, .imu = true, .camera = true, .wheel_odometry = true};
 
   msensor::Sensors sensors = msensor::makeSensors(config);
   ASSERT_TRUE(sensors.lidar);
   ASSERT_TRUE(sensors.imu);
   ASSERT_TRUE(sensors.camera);
+  ASSERT_TRUE(sensors.wheel_odometry);
 
   auto scan = std::make_shared<Gate>();
   auto imu = std::make_shared<Gate>();
   auto frame = std::make_shared<Gate>();
+  auto odometry = std::make_shared<Gate>();
   sensors.lidar->setScanCallback([scan](msensor::Scan3DI) { scan->fire(); });
   sensors.imu->setImuCallback([imu](msensor::IMUData) { imu->fire(); });
   sensors.camera->setFrameCallback(
       [frame](msensor::CameraFrame) { frame->fire(); });
+  sensors.wheel_odometry->setWheelOdometryCallback(
+      [odometry](msensor::WheelOdometry) { odometry->fire(); });
 
   EXPECT_TRUE(scan->wait());
   EXPECT_TRUE(imu->wait());
   EXPECT_TRUE(frame->wait());
+  EXPECT_TRUE(odometry->wait());
 
   sensors.lidar->stopSampling();
   sensors.imu->stopSampling();
   sensors.camera->stopSampling();
+  sensors.wheel_odometry->stopSampling();
 }
 
 TEST(SensorFactory, NothingEnabledGivesNullSensors) {
@@ -67,6 +73,7 @@ TEST(SensorFactory, NothingEnabledGivesNullSensors) {
   EXPECT_FALSE(sensors.lidar);
   EXPECT_FALSE(sensors.imu);
   EXPECT_FALSE(sensors.camera);
+  EXPECT_FALSE(sensors.wheel_odometry);
 }
 
 TEST(SensorFactory, SimLidarOverridesHardwareLidar) {

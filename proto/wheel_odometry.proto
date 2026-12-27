@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+import "header.proto";
+
+package sensors;
+
+// Planar odometry from the wheels alone. x forward, y left, yaw
+// counter-clockwise.
+message WheelOdometry {
+    // The timestamp is when the wheels were measured, not when the sample was
+    // sent, on the same clock as the LiDAR and the IMU.
+    Header header = 1;
+
+    // Pose of the robot's base in the odometry frame, integrated since the
+    // source started. It drifts, but it only jumps when the source restarts.
+    double x = 2;   // m
+    double y = 3;   // m
+    double yaw = 4; // rad, continuous: not wrapped at +-pi
+
+    // Velocity in the base frame.
+    float vx = 5;       // m/s
+    float vy = 6;       // m/s
+    float yaw_rate = 7; // rad/s
+}
+
+message WheelOdometryStreamRequest {
+    // Same contract as ImuStreamRequest.max_queued_samples; see the server's
+    // per-stream default and cap in grpc/sensor_stream.hh.
+    uint32 max_queued_samples = 1;
+}
+
+service WheelOdometryService {
+    rpc getWheelOdometry(WheelOdometryStreamRequest) returns (stream WheelOdometry);
+}

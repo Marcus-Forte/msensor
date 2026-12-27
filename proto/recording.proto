@@ -3,6 +3,7 @@ syntax = "proto3";
 import "lidar.proto";
 import "imu.proto";
 import "camera.proto";
+import "wheel_odometry.proto";
 
 package sensors;
 
@@ -13,5 +14,6 @@ message RecordingEntry {
      // A camera frame exactly as CameraService streams it (normally MJPEG:
      // image_data is one JPEG). Readers must skip entry kinds they do not know.
      CameraStreamReply camera = 3;
+     WheelOdometry wheel_odometry = 4;
     }    
 }

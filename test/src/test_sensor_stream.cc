@@ -307,6 +307,10 @@ TEST(ResolveQueueSize, ZeroGivesTheDefaultInRangeIsKeptAboveCapGivesTheCap) {
 TEST(ResolveQueueSize, StreamConstants) {
   EXPECT_EQ(msensor::resolveQueueSize(0, msensor::kImuQueueLimits), 200U);
   EXPECT_EQ(msensor::resolveQueueSize(9999, msensor::kImuQueueLimits), 4000U);
+  EXPECT_EQ(msensor::resolveQueueSize(0, msensor::kWheelOdometryQueueLimits),
+            200U);
+  EXPECT_EQ(msensor::resolveQueueSize(9999, msensor::kWheelOdometryQueueLimits),
+            4000U);
   EXPECT_EQ(msensor::resolveQueueSize(0, msensor::kLidarQueueLimits), 1U);
   EXPECT_EQ(msensor::resolveQueueSize(100, msensor::kLidarQueueLimits), 64U);
   EXPECT_EQ(msensor::resolveQueueSize(0, msensor::kCameraQueueLimits), 1U);

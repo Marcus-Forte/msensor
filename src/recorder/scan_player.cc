@@ -129,15 +129,19 @@ std::optional<std::uint64_t> ScanPlayer::nextSensorStamp() {
   std::size_t size = 0;
   for (std::size_t offset = offset_; entryAt(offset, data, size);
        offset += sizeof(std::uint64_t) + size) {
-    const bool scan = isKind(data, size, sensors::RecordingEntry::kScan);
-    if (!scan && !isKind(data, size, sensors::RecordingEntry::kImu)) {
+    if (!isKind(data, size, sensors::RecordingEntry::kScan) &&
+        !isKind(data, size, sensors::RecordingEntry::kImu) &&
+        !isKind(data, size, sensors::RecordingEntry::kWheelOdometry)) {
       continue;
     }
     if (size <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
         ahead_entry_.ParseFromArray(data, static_cast<int>(size))) {
       ahead_offset_ = offset;
-      ahead_stamp_ = scan ? ahead_entry_.scan().header().timestamp()
-                          : ahead_entry_.imu().header().timestamp();
+      const sensors::Header &header =
+          ahead_entry_.has_scan()  ? ahead_entry_.scan().header()
+          : ahead_entry_.has_imu() ? ahead_entry_.imu().header()
+                                   : ahead_entry_.wheel_odometry().header();
+      ahead_stamp_ = header.timestamp();
     }
     break;
   }

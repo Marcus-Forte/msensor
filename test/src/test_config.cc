@@ -59,6 +59,7 @@ TEST_F(ConfigTest, EmptyObjectGivesDefaults) {
   EXPECT_FALSE(c.sim.lidar);
   EXPECT_FALSE(c.sim.imu);
   EXPECT_FALSE(c.sim.camera);
+  EXPECT_FALSE(c.sim.wheel_odometry);
 }
 
 TEST_F(ConfigTest, PerSensorKeys) {
@@ -114,7 +115,8 @@ TEST_F(ConfigTest, ModeAndSimKeys) {
   const Config c = load(R"({
     "camera": {"jpeg_quality": 40},
     "mid360": {"mode": "power_save", "scan_pattern": "low_frame_rate"},
-    "sim": {"lidar": true, "imu": true, "camera": true}
+    "sim": {"lidar": true, "imu": true, "camera": true,
+            "wheel_odometry": true}
   })");
   EXPECT_EQ(c.camera.jpeg_quality, 40);
   EXPECT_EQ(c.mid360.mode, "power_save");
@@ -122,6 +124,7 @@ TEST_F(ConfigTest, ModeAndSimKeys) {
   EXPECT_TRUE(c.sim.lidar);
   EXPECT_TRUE(c.sim.imu);
   EXPECT_TRUE(c.sim.camera);
+  EXPECT_TRUE(c.sim.wheel_odometry);
 }
 
 TEST_F(ConfigTest, AllAllowedValues) {
@@ -153,6 +156,7 @@ TEST_F(ConfigTest, RejectsWrongTypes) {
            R"({"sim": {"lidar": 1}})",
            R"({"sim": {"imu": "true"}})",
            R"({"sim": {"camera": null}})",
+           R"({"sim": {"wheel_odometry": 1}})",
            R"({"sim": []})",
        }) {
     EXPECT_THROW(load(json), std::runtime_error) << json;
@@ -234,7 +238,8 @@ TEST(ConfigShipped, TemplatesParseWithoutWarnings) {
 TEST(ConfigShipped, SimConfigSelectsOnlySimulators) {
   const Config c =
       Config::fromFile(fs::path(MSENSOR_SOURCE_DIR) / "config/sim_config.json");
-  EXPECT_TRUE(c.sim.lidar && c.sim.imu && c.sim.camera);
+  EXPECT_TRUE(c.sim.lidar && c.sim.imu && c.sim.camera &&
+              c.sim.wheel_odometry);
   EXPECT_FALSE(c.rplidar.enable);
   EXPECT_FALSE(c.camera.enable);
   EXPECT_FALSE(c.mid360.enable);

@@ -8,13 +8,14 @@ performing acquisition depends on the driver:
 | `RPLidar` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads scans and emits its callback. |
 | `ICM20948` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly reads samples and emits its callback. |
 | `OpenCvCamera` | Own `SamplingThread` (`std::jthread`), started by `startSampling()`; repeatedly captures a frame, encodes it as JPEG and emits its callback. GStreamer captures on its own threads behind it. |
-| `SimLidar`, `SimImu`, `SimCamera` | Each simulator starts its own `SamplingThread` (`std::jthread`) in `startSampling()` and emits generated data from it. |
+| `SimLidar`, `SimImu`, `SimCamera`, `SimWheelOdometry` | Each simulator starts its own `SamplingThread` (`std::jthread`) in `startSampling()` and emits generated data from it. |
 | `Mid360` | Starts the Livox SDK with `LivoxLidarSdkStart()` and receives data through SDK callbacks; msensor does not create a sampling `std::jthread` for it. |
 | `RecordingSensorDriver` | Own `std::jthread`, started by `startSampling()`; parses the recording, paces entries by their timestamps and emits them. |
-| `SensorsRemoteClient` | Two `std::jthread`s started by `start()`, one per gRPC stream (LiDAR, IMU); each converts received messages, counts gaps in their sequence numbers and emits them. Queue depths to request come from `RemoteClientOptions`. |
+| `SensorsRemoteClient` | One `std::jthread` per gRPC stream, started by `start()`: LiDAR, IMU and, if `RemoteClientOptions::wheel_odometry` is set, wheel odometry; each converts received messages, counts gaps in their sequence numbers and emits them. Queue depths to request come from `RemoteClientOptions`. |
 
-`RPLidar`, `ICM20948`, `OpenCvCamera`, `SimLidar`, `SimImu` and `SimCamera`
-do not manage their thread themselves: each owns a `msensor::SamplingThread`
+`RPLidar`, `ICM20948`, `OpenCvCamera`, `SimLidar`, `SimImu`, `SimCamera` and
+`SimWheelOdometry` do not manage their thread themselves: each owns a
+`msensor::SamplingThread`
 (`include/msensor/interface/SamplingThread.hh`), declared as its last data
 member so it is joined before the members its loop uses are destroyed. It has
 two modes:
@@ -24,7 +25,8 @@ two modes:
   immediately), so the work time does not stretch the period. If a tick overruns
   its slot, the missed slots are skipped and the cadence continues on the
   original grid; it does not fire a burst to catch up. Periods: `SimLidar`
-  25 ms (40 Hz), `SimImu` 20 ms (50 Hz), `SimCamera` 33 ms, `ICM20948` 10 ms.
+  25 ms (40 Hz), `SimImu` and `SimWheelOdometry` 20 ms (50 Hz),
+  `SimCamera` 33 ms, `ICM20948` 10 ms.
 - Free-running (`startFreeRunning(step)`; `RPLidar`, `OpenCvCamera`): the work is
   itself a blocking read, so `step` is called back to back and returns how long
   to back off before the next call (zero for none). `RPLidar` backs off 10 ms
@@ -87,6 +89,7 @@ stream.
 | Stream | Default (request 0) | Cap |
 | --- | --- | --- |
 | IMU | 200 (about 1 s at 200 Hz) | 4000 |
+| Wheel odometry | 200 | 4000 |
 | LiDAR | 1 (latest wins) | 64 |
 | Camera | 1 (latest wins) | 8 |
 
@@ -110,8 +113,10 @@ Sequence numbers count produced samples, so a driver that skips work while its
 callback slot is empty does not advance them; a consumer that connects later
 gets a whole, fresh sample with the next number. `OpenCvCamera` calls
 `grab()` instead of `read()` (the pipeline keeps draining, nothing is decoded
-or copied). `SimCamera`, `SimLidar` and `ICM20948` produce nothing and skip the
-frame, point generation or I2C read. `Mid360` drops point-cloud packets
+or copied). `SimCamera`, `SimLidar`, `SimWheelOdometry` and `ICM20948`
+produce nothing and skip the frame, point generation, sample or I2C read; the
+simulated robot drives on, so its pose does not jump. `Mid360` drops
+point-cloud packets
 and resets its accumulation state, so the first scan after a consumer connects
 is built only from packets that arrived after it connected (its scan sequence
 number is assigned when a scan completes); its IMU callback is unchanged.

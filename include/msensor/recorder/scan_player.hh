@@ -37,9 +37,9 @@ public:
   /// member), so it is cheap; a damaged tail ends the walk without an error
   /// (next() reports it). Does not move the player.
   bool contains(sensors::RecordingEntry::EntryCase kind) const;
-  /// Header timestamp of the first LiDAR or IMU entry after the current one,
-  /// or nothing if none follows (or the file is damaged before it; next()
-  /// reports that). Does not move the player or change getLastEntry(). The
+  /// Header timestamp of the first LiDAR, IMU or wheel odometry entry after the
+  /// current one, or nothing if none follows (or the file is damaged before it;
+  /// next() reports that). Does not move the player or change getLastEntry(). The
   /// result is kept until that entry is passed, so asking for every camera
   /// frame of a long run of them walks the run once.
   std::optional<std::uint64_t> nextSensorStamp();

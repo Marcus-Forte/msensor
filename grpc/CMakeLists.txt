@@ -13,6 +13,7 @@ msensor_server.cc
 lidar_service.cc
 imu_service.cc
 camera_service.cc
+wheel_odometry_service.cc
 shutdown_signal.cc)
 add_library(msensor::server ALIAS msensor_server)
 target_link_libraries(msensor_server PUBLIC

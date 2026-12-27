@@ -13,6 +13,7 @@
 #include "msensor/lidar/rp_lidar.hh"
 #include "msensor/lidar/sim_lidar.hh"
 #include "msensor/log/log.hh"
+#include "msensor/wheel_odometry/sim_wheel_odometry.hh"
 
 namespace msensor {
 
@@ -93,6 +94,12 @@ Sensors makeSensors(const Config &config) {
                             .jpeg_quality = config.camera.jpeg_quality});
     camera->startSampling();
     sensors.camera = camera;
+  }
+
+  if (config.sim.wheel_odometry) {
+    auto sim = std::make_shared<SimWheelOdometry>();
+    sim->startSampling();
+    sensors.wheel_odometry = sim;
   }
 
   return sensors;

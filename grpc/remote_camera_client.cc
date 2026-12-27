@@ -32,7 +32,9 @@ void RemoteCameraClient::start() {
     sensors::CameraStreamRequest request;
     request.set_max_queued_samples(queue_size_);
     detail::LossTracker loss("camera", lost_frames_);
-    bool absence_reported = false; // reader thread only
+    detail::OptionalStreamEnd stream_end(
+        "Camera not available",
+        "The server has no camera: no frames are received from it");
     detail::readLoop<sensors::CameraStreamReply>(
         st, ctx_m_, ctx_, "camera",
         [&](grpc::ClientContext *context) {
@@ -40,24 +42,12 @@ void RemoteCameraClient::start() {
         },
         [&] { loss.reconnected(); },
         [&](sensors::CameraStreamReply &frame) {
-          absence_reported = false;
+          stream_end.delivered();
           loss.observe(frame.header().sequence_number());
           callback_.emit(std::move(frame));
         },
         [&](const char *name, const grpc::Status &status) {
-          // "UNAVAILABLE" alone also means an unreachable server; the message
-          // is what a server without a camera answers. An older server has no
-          // CameraService at all.
-          const bool no_camera =
-              status.error_code() == grpc::StatusCode::UNIMPLEMENTED ||
-              status.error_message() == "Camera not available";
-          if (!no_camera) {
-            detail::logStreamEnd(name, status);
-          } else if (!absence_reported) {
-            log::warn("The server has no camera: no frames are received from "
-                      "it (still asking once a second).");
-            absence_reported = true;
-          }
+          stream_end(name, status);
         });
   });
 }

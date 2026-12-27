@@ -19,6 +19,7 @@ SensorsServer::SensorsServer(ServerOptions options,
       lidar_service_(bus_, options.max_clients_per_stream),
       imu_service_(bus_, options.max_clients_per_stream),
       camera_service_(bus_, options.max_clients_per_stream),
+      wheel_odometry_service_(bus_, options.max_clients_per_stream),
       listen_address_(std::move(options.listen_address)) {}
 
 void SensorsServer::start() {
@@ -29,6 +30,7 @@ void SensorsServer::start() {
   builder.RegisterService(&lidar_service_);
   builder.RegisterService(&imu_service_);
   builder.RegisterService(&camera_service_);
+  builder.RegisterService(&wheel_odometry_service_);
 
   server_ = builder.BuildAndStart();
   if (!server_) {

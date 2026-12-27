@@ -12,13 +12,14 @@
 #include "lidar_service.hh"
 #include "msensor/bus/sensor_bus.hh"
 #include "msensor/interface/Sensors.hh"
+#include "wheel_odometry_service.hh"
 
 namespace msensor {
 
 struct ServerOptions {
   std::string listen_address = "0.0.0.0:50051";
-  /// Clients each streaming RPC (LiDAR, IMU, camera) serves at once; one more
-  /// gets RESOURCE_EXHAUSTED.
+  /// Clients each streaming RPC (LiDAR, IMU, camera, wheel odometry) serves
+  /// at once; one more gets RESOURCE_EXHAUSTED.
   size_t max_clients_per_stream = 8;
 };
 
@@ -51,6 +52,7 @@ private:
   LidarServiceImpl lidar_service_;
   ImuServiceImpl imu_service_;
   CameraServiceImpl camera_service_;
+  WheelOdometryServiceImpl wheel_odometry_service_;
   std::string listen_address_;
   std::unique_ptr<grpc::Server> server_;
 };

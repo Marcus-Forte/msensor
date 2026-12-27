@@ -470,3 +470,92 @@ TEST(RecordingCamera, DeliversTheRecordedBytesAsJpegFrames) {
             "jpeg bytes 3");
   EXPECT_EQ(frames[1].header.sequence_number, 5U);
 }
+
+namespace {
+msensor::WheelOdometry odometryAt(uint64_t stamp_ns, uint32_t seq) {
+  const double d = 0.1 * seq + 1.0 / 3.0; // not representable as a float
+  return {{stamp_ns, seq}, d, -d, 7 * d, 0.1F * seq, -0.3F, 0.7F};
+}
+
+std::string rawValues(const msensor::WheelOdometry &o) {
+  std::string bytes(reinterpret_cast<const char *>(&o.x), 3 * sizeof(double));
+  return bytes.append(reinterpret_cast<const char *>(&o.vx),
+                      3 * sizeof(float));
+}
+
+/// Attaches `trace` to the wheel odometry; an item carries the raw values.
+void traceOdometry(msensor::RecordingSensorDriver &driver, Trace &trace) {
+  driver.setWheelOdometryCallback([&trace](msensor::WheelOdometry o) {
+    trace.add({false, o.header.sequence_number, o.header.timestamp,
+               rawValues(o), {}});
+  });
+}
+} // namespace
+
+TEST(RecordingSensorDriver, WheelOdometryComesBackUnchangedAndInOrder) {
+  TempRecording recording("odometry");
+  constexpr uint32_t kCount = 50;
+  for (uint32_t i = 0; i < kCount; ++i) {
+    recording.recorder.record(imuAt(1000 + 10 * i, i));
+    // Stamped before the IMU sample that precedes it, as arrival order allows.
+    recording.recorder.record(odometryAt(995 + 10 * i, 100 + i));
+  }
+  msensor::RecordingSensorDriver driver(recording.path, 0.0);
+  EXPECT_TRUE(driver.hasWheelOdometry());
+  EXPECT_FALSE(driver.hasCameraFrames());
+  Trace trace;
+  trace.attach(driver);
+  traceOdometry(driver, trace);
+  driver.startSampling();
+  ASSERT_TRUE(trace.waitFor(2 * kCount));
+  driver.stopSampling();
+
+  ASSERT_EQ(trace.items.size(), 2 * kCount);
+  for (uint32_t i = 0; i < kCount; ++i) {
+    EXPECT_EQ(trace.items[2 * i].seq, i);
+    const auto expected = odometryAt(995 + 10 * i, 100 + i);
+    const auto &got = trace.items[2 * i + 1];
+    EXPECT_EQ(got.seq, expected.header.sequence_number);
+    EXPECT_EQ(got.stamp, expected.header.timestamp);
+    EXPECT_EQ(got.bytes, rawValues(expected));
+  }
+}
+
+// Wheel odometry is on the pacing clock, like the IMU, and the camera's clock
+// must not delay it.
+TEST(RecordingSensorDriver, WheelOdometryIsPacedLikeTheImu) {
+  TempRecording recording("odometry_pace");
+  constexpr uint64_t kSensor = 1'000'000'000'000ULL;
+  constexpr uint64_t kCamera = kSensor + 3'600'000 * kMs;
+  recording.recorder.record(makeFrame(kCamera, 0));
+  recording.recorder.record(odometryAt(kSensor, 0));
+  recording.recorder.record(makeFrame(kCamera + 1, 1));
+  recording.recorder.record(odometryAt(kSensor + 200 * kMs, 1));
+  recording.recorder.record(imuAt(kSensor + 300 * kMs, 2));
+
+  msensor::RecordingSensorDriver driver(recording.path, 1.0);
+  Trace trace;
+  trace.attach(driver);
+  traceOdometry(driver, trace);
+  driver.startSampling();
+  ASSERT_TRUE(trace.waitFor(5, 5s));
+  driver.stopSampling();
+  EXPECT_GE(trace.between(1, 3), 190ms);
+  EXPECT_GE(trace.between(1, 4), 290ms);
+  EXPECT_LT(trace.between(0, 4), 2s);
+}
+
+TEST(RecordingSensorDriver, ARecordingWithoutWheelOdometryPlaysAsBefore) {
+  RecordingFixture recording("no_odometry");
+  msensor::RecordingSensorDriver driver(recording.path, 0.0);
+  EXPECT_FALSE(driver.hasWheelOdometry());
+  std::atomic<int> odometry{0};
+  driver.setWheelOdometryCallback([&](msensor::WheelOdometry) { ++odometry; });
+  Sink sink;
+  sink.attach(driver);
+  driver.startSampling();
+  EXPECT_TRUE(sink.waitFor(recording.entries.size()));
+  driver.stopSampling();
+  EXPECT_EQ(sink.received.size(), recording.entries.size());
+  EXPECT_EQ(odometry, 0);
+}

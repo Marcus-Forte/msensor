@@ -136,8 +136,17 @@ int main(int argc, char **argv) {
     camera = std::make_shared<msensor::RecordingCamera>(driver);
   }
 
+  // The same goes for wheel odometry.
+  std::shared_ptr<msensor::IWheelOdometry> wheel_odometry;
+  if (driver->hasWheelOdometry()) {
+    wheel_odometry = driver;
+  }
+
   msensor::SensorsServer server(
-      {.camera = camera, .imu = driver, .lidar = driver},
+      {.camera = camera,
+       .imu = driver,
+       .lidar = driver,
+       .wheel_odometry = wheel_odometry},
       {.listen_address = "0.0.0.0:" + std::to_string(port)});
   server.start();
 
@@ -147,6 +156,7 @@ int main(int argc, char **argv) {
   std::cout << "Loaded " << file << " at speed " << speed << " (0 = max); "
             << (autoplay ? "playing" : "paused") << " at start"
             << (camera ? ", with camera frames" : "")
+            << (wheel_odometry ? ", with wheel odometry" : "")
             << ". Space: play/pause, r: rewind, "
                "Right/Left: speed up/down, Ctrl-C: quit."
             << std::endl;
