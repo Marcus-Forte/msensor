@@ -35,11 +35,9 @@ public:
     imu = std::make_shared<msensor::SimImu>();
     server = std::make_shared<msensor::SensorsServer>(
         msensor::Sensors{.imu = imu, .lidar = lidar});
-    client = std::make_shared<msensor::SensorsRemoteClient>("localhost:50051");
   }
 
   void TearDown() override {
-    client->stop();
     server->stop();
     lidar->stopSampling();
     imu->stopSampling();
@@ -49,7 +47,6 @@ protected:
   std::shared_ptr<msensor::SimLidar> lidar;
   std::shared_ptr<msensor::SimImu> imu;
   std::shared_ptr<msensor::SensorsServer> server;
-  std::shared_ptr<msensor::SensorsRemoteClient> client;
 };
 
 TEST_F(TestClientServer, StreamsScansAndImuToClient) {
@@ -60,13 +57,15 @@ TEST_F(TestClientServer, StreamsScansAndImuToClient) {
   bool got_scan = false;
   bool got_imu = false;
 
-  client->setScanCallback([&](const msensor::Scan3DI &sample) {
+  // After the variables its callbacks use, so it stops before they are gone.
+  msensor::SensorsRemoteClient client("localhost:50051");
+  client.setScanCallback([&](const msensor::Scan3DI &sample) {
     std::lock_guard lock(m);
     scan = sample;
     got_scan = true;
     cv.notify_all();
   });
-  client->setImuCallback([&](const msensor::IMUData &sample) {
+  client.setImuCallback([&](const msensor::IMUData &sample) {
     std::lock_guard lock(m);
     imu_sample = sample;
     got_imu = true;
@@ -76,7 +75,7 @@ TEST_F(TestClientServer, StreamsScansAndImuToClient) {
   server->start();
   lidar->startSampling();
   imu->startSampling();
-  client->start();
+  client.start();
 
   {
     std::unique_lock lock(m);
