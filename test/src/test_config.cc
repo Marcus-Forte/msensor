@@ -223,7 +223,7 @@ TEST(ConfigShipped, TemplatesParseWithoutWarnings) {
   });
   const fs::path root = MSENSOR_SOURCE_DIR;
   for (const char *name :
-       {"config/publisher_config.json", "deployment/config/publisher_config.json",
+       {"config/msensor_config.json", "deployment/config/msensor_config.json",
         "config/sim_config.json"}) {
     EXPECT_NO_THROW(Config::fromFile(root / name)) << name;
   }

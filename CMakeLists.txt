@@ -39,7 +39,7 @@ add_subdirectory(src)
 
 if(MSENSOR_BUILD_PUBLISHER)
   install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/config/mid360_config.json
-                ${CMAKE_CURRENT_SOURCE_DIR}/config/publisher_config.json
+                ${CMAKE_CURRENT_SOURCE_DIR}/config/msensor_config.json
                 ${CMAKE_CURRENT_SOURCE_DIR}/config/sim_config.json
   DESTINATION ${CMAKE_INSTALL_SYSCONFDIR})
 endif()

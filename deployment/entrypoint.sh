@@ -11,7 +11,7 @@ Available apps (run as CMD/args):
   scan_checker -f <file>
 
 Example:
-  docker run --rm <image> sensor_publisher /usr/local/etc/publisher_config.json
+  docker run --rm <image> sensor_publisher /usr/local/etc/msensor_config.json
   docker run --rm <image> sensor_publisher /usr/local/etc/sim_config.json   # no hardware
 EOF
 }

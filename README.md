@@ -52,7 +52,7 @@ uv run client.py --server localhost:50051   # add --lidar, --imu or --camera to 
 
 ## Configuration
 
-`sensor_publisher` reads `/usr/local/etc/publisher_config.json` unless given another file. Start from `config/publisher_config.json`. Every key is optional and every sensor is off by default.
+`sensor_publisher` reads `/usr/local/etc/msensor_config.json` unless given another file. Start from `config/msensor_config.json`. Every key is optional and every sensor is off by default.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ The file format and the clocks behind the timestamps are described in [docs/arch
 
 ```bash
 docker run --rm --network=host --privileged -v /dev:/dev -v /run/udev:/run/udev \
-  -v ./config:/config mdnf1992/msensor sensor_publisher /config/publisher_config.json
+  -v ./config:/config mdnf1992/msensor sensor_publisher /config/msensor_config.json
 docker run --rm --network=host -v ./:/app mdnf1992/msensor remote_recorder -a localhost:50051
 ```
 
