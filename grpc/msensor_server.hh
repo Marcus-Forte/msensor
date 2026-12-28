@@ -7,11 +7,9 @@
 #include <memory>
 #include <string>
 
-#include "camera_service.hh"
-#include "imu_service.hh"
-#include "lidar_service.hh"
 #include "msensor/bus/sensor_bus.hh"
 #include "msensor/interface/Sensors.hh"
+#include "sensor_services.hh"
 
 namespace msensor {
 
@@ -19,7 +17,7 @@ struct ServerOptions {
   std::string listen_address = "0.0.0.0:50051";
   /// Clients each streaming RPC (LiDAR, IMU, camera) serves at once; one more
   /// gets RESOURCE_EXHAUSTED.
-  size_t max_clients_per_stream = 8;
+  size_t max_clients_per_stream = kDefaultMaxClientsPerStream;
 };
 
 /**
@@ -36,7 +34,7 @@ public:
   /// The server keeps it alive. Options first, so a call such as
   /// `SensorsServer({}, {.listen_address = ...})` stays unambiguous. A null
   /// bus is treated as an empty one.
-  SensorsServer(ServerOptions options, std::shared_ptr<SensorBus> bus);
+  SensorsServer(ServerOptions options, const std::shared_ptr<SensorBus> &bus);
 
   /// Build the server and start listening. Throws std::runtime_error if the
   /// server cannot be started (e.g. the address cannot be bound).
@@ -47,7 +45,6 @@ public:
   void stop();
 
 private:
-  std::shared_ptr<SensorBus> bus_; // before the services that use it
   LidarServiceImpl lidar_service_;
   ImuServiceImpl imu_service_;
   CameraServiceImpl camera_service_;

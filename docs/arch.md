@@ -21,7 +21,7 @@ flowchart TB
         bus -.->|Subscription| local["Other consumers<br/>in the same process"]
     end
 
-    server ==>|gRPC| remote["SensorsRemoteClient<br/>RemoteCameraClient"]
+    server ==>|gRPC| remote["SensorsRemoteClient<br/>ILidar, IImu, ICamera"]
     server ==>|gRPC| viewer["Python viewer"]
     remote --> app["C++ application"]
     remote --> recorder["remote_recorder"]
@@ -35,7 +35,7 @@ flowchart TB
 | Bus | `include/msensor/bus/` (header-only) |
 | Drivers and simulators | `src/lidar/`, `src/imu/`, `src/camera/` |
 | Config and factories | `src/config/`, `src/factory/` |
-| Services, server and clients | `grpc/` |
+| Services, server and client | `grpc/` |
 | Messages and services on the wire | `proto/` |
 | Conversion between the two kinds of types | `src/conversions/` |
 | Recordings | `src/recorder/` |
@@ -86,6 +86,7 @@ classDiagram
 
     ILidar <|.. SensorsRemoteClient
     IImu <|.. SensorsRemoteClient
+    ICamera <|.. SensorsRemoteClient
 
     ILidar <|.. RecordingSensorDriver
     IImu <|.. RecordingSensorDriver
@@ -95,7 +96,7 @@ classDiagram
 
 - `makeSensors()` builds the hardware drivers and simulators from a config. `makeMid360()` builds only the Mid360, for a project that uses it in-process.
 - `ICamera` delivers JPEG, encoded once on the driver's thread, so nothing behind it needs an image library. Only `src/camera/` uses OpenCV.
-- `RemoteCameraClient` is not an `ICamera`: it delivers the protobuf message as received, which is what the recorder stores.
+- `SensorsRemoteClient` is all three interfaces for a remote server. `start()` opens the streams its options select; the camera is opt-in, because it needs far more bandwidth and keeps the server's camera running. The streams of a client share one connection, which no other client uses; a consumer that wants a connection of its own has a client of its own.
 
 ## Path of a sample
 
@@ -134,7 +135,9 @@ A sample is wrapped once and shared by all queues. It is converted to protobuf o
 | `ImuService` | `getImuData` | `IMUData` |
 | `CameraService` | `getCameraFrame` | `CameraStreamReply` |
 
-A sensor that is not there answers `UNAVAILABLE`. A client beyond `ServerOptions::max_clients_per_stream` (default 8, counted per stream) gets `RESOURCE_EXHAUSTED`. The connection is neither encrypted nor authenticated.
+The services differ only in their types. What they share is `SensorStream` (`grpc/sensor_stream.hh`): it admits a client, subscribes it to the topic and creates its reactor.
+
+A sensor that is not there answers `UNAVAILABLE` with the text `Lidar not available`, `IMU not available` or `Camera not available`, by which a client tells it from an unreachable server. A client beyond `ServerOptions::max_clients_per_stream` (default 8, counted per stream) gets `RESOURCE_EXHAUSTED`. The connection is neither encrypted nor authenticated.
 
 ### Queues and losses
 
@@ -142,7 +145,7 @@ A client asks for its queue depth with `max_queued_samples`. When the queue is f
 
 A request of 0 gives the stream's default, and a request above its cap gives the cap; [sampling-threads.md](sampling-threads.md) lists both. LiDAR and camera default to 1, "latest wins", which suits scans and frames. A consumer that integrates every IMU sample wants a deep queue. `remote_recorder` asks for the caps, which bridge a stall of about 3 s of Mid360 scans and 20 s of IMU samples.
 
-A loss shows as a jump in `header.sequence_number`. `SensorsRemoteClient` and `RemoteCameraClient` count these jumps:
+A loss shows as a jump in `header.sequence_number`. `SensorsRemoteClient` counts these jumps per stream:
 
 - A step of `n > 1` is `n - 1` lost samples, modulo 2^32.
 - A step back is a restart (a rewound playback, a restarted server), not a loss.
@@ -154,7 +157,7 @@ Counting only observes: every received sample still reaches the callback, in ord
 
 ```mermaid
 flowchart LR
-    clients["SensorsRemoteClient<br/>RemoteCameraClient"] --> rec["ScanRecorder"]
+    client["SensorsRemoteClient"] --> rec["ScanRecorder"]
     rec --> file[("run.pbscan")]
     file --> player["ScanPlayer"]
     player --> driver["RecordingSensorDriver<br/>ILidar, IImu"]

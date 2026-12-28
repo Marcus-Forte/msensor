@@ -15,6 +15,7 @@
 
 #include "msensor/bus/topic.hh"
 #include "msensor/log/log.hh"
+#include "stream_status.hh"
 
 namespace msensor {
 
@@ -223,49 +224,61 @@ public:
 };
 
 /**
- * @brief Creates the reactor for a streaming RPC over a bus topic.
+ * @brief The streaming RPC of one sensor: what the LiDAR, IMU and camera
+ * services have in common.
  *
- * Returns an ErrorReactor with UNAVAILABLE (`unavailable_message`) if there is
- * no topic (the sensor is not available), with RESOURCE_EXHAUSTED if the
- * stream already has `limit.max()` clients, and otherwise a
- * SensorStreamReactor that is released by gRPC.
- *
- * @param topic the sensor's topic, or null
- * @param limit the stream's client counter
- * @param convert `void(const Sample &, Response &)`
- * @param name stream name used in the log lines
- * @param requested the client's `max_queued_samples` (0 = default)
- * @param limits default and cap of this stream; see resolveQueueSize()
+ * Every call gets its own subscription to the sensor's bus topic, and at most
+ * `max_clients` calls are served at once.
  */
-template <class Sample, class Response, class Convert>
-grpc::ServerWriteReactor<Response> *
-makeStreamReactor(Topic<Sample> *topic, ClientLimit &limit,
-                  std::string unavailable_message, Convert convert,
-                  std::string name, uint32_t requested, QueueLimits limits) {
-  if (!topic) {
-    return new ErrorReactor<Response>(
-        {grpc::StatusCode::UNAVAILABLE, std::move(unavailable_message)});
+template <class Sample, class Response> class SensorStream {
+public:
+  using Convert = void (*)(const Sample &, Response &);
+
+  /// @param name the sensor's name, in the log and in sensorNotAvailable()
+  /// @param topic the sensor's topic, or null if the server does not have it
+  /// @param limits default and cap of a client's queue
+  SensorStream(std::string name, std::shared_ptr<Topic<Sample>> topic,
+               Convert convert, QueueLimits limits, size_t max_clients)
+      : name_(std::move(name)), topic_(std::move(topic)), convert_(convert),
+        limits_(limits), clients_(max_clients) {}
+
+  /// Creates the reactor that serves one call; gRPC releases it. The call ends
+  /// at once with UNAVAILABLE if there is no such sensor, and with
+  /// RESOURCE_EXHAUSTED if the stream already has its maximum of clients.
+  ///
+  /// @param requested the client's `max_queued_samples`; see resolveQueueSize()
+  grpc::ServerWriteReactor<Response> *open(uint32_t requested) {
+    if (!topic_) {
+      return new ErrorReactor<Response>(sensorNotAvailable(name_));
+    }
+    if (!clients_.tryAcquire()) {
+      return new ErrorReactor<Response>(
+          {grpc::StatusCode::RESOURCE_EXHAUSTED,
+           "Too many clients on this stream (maximum " +
+               std::to_string(clients_.max()) + ")"});
+    }
+    const size_t capacity = resolveQueueSize(requested, limits_);
+    if (requested > limits_.cap) {
+      log::info("{} stream: requested queue {} exceeds the cap, using {}.",
+                name_, requested, capacity);
+    }
+    std::unique_ptr<Subscription<Sample>> subscription;
+    try {
+      subscription = topic_->subscribe(capacity);
+    } catch (...) {
+      clients_.release();
+      throw;
+    }
+    return new SensorStreamReactor<Sample, Response>(std::move(subscription),
+                                                     convert_, clients_, name_);
   }
-  if (!limit.tryAcquire()) {
-    return new ErrorReactor<Response>(
-        {grpc::StatusCode::RESOURCE_EXHAUSTED,
-         "Too many clients on this stream (maximum " +
-             std::to_string(limit.max()) + ")"});
-  }
-  const size_t capacity = resolveQueueSize(requested, limits);
-  if (requested > limits.cap) {
-    log::info("{} stream: requested queue {} exceeds the cap, using {}.", name,
-              requested, capacity);
-  }
-  std::unique_ptr<Subscription<Sample>> subscription;
-  try {
-    subscription = topic->subscribe(capacity);
-  } catch (...) {
-    limit.release();
-    throw;
-  }
-  return new SensorStreamReactor<Sample, Response>(
-      std::move(subscription), std::move(convert), limit, std::move(name));
-}
+
+private:
+  const std::string name_;
+  const std::shared_ptr<Topic<Sample>> topic_;
+  const Convert convert_;
+  const QueueLimits limits_;
+  ClientLimit clients_;
+};
 
 } // namespace msensor

@@ -2,65 +2,75 @@
 
 #include <grpcpp/channel.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 
-#include "imu.grpc.pb.h"
-#include "lidar.grpc.pb.h"
-#include "msensor/interface/CallbackSlot.hh"
+#include "camera.pb.h"
+#include "imu.pb.h"
+#include "lidar.pb.h"
+#include "msensor/interface/ICamera.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
+#include "remote_stream.hh"
 
 namespace msensor {
 
-/// Per-stream queue depth the client asks the server for (see
-/// `max_queued_samples` in the stream requests). 0 selects the server default.
 struct RemoteClientOptions {
-  uint32_t scan_queue_size = 0; ///< Scans the server may hold for us.
-  uint32_t imu_queue_size = 0;  ///< IMU samples the server may hold for us.
+  // Queue depth to ask the server for (see `max_queued_samples` in the stream
+  // requests). 0 selects the server's default.
+  uint32_t scan_queue_size = 0;  ///< Scans the server may hold for us.
+  uint32_t imu_queue_size = 0;   ///< IMU samples the server may hold for us.
+  uint32_t frame_queue_size = 0; ///< Frames the server may hold for us.
+
+  // The streams to open. The camera is off by default: it needs far more
+  // bandwidth than the other two, and it keeps the server's camera running.
+  bool lidar = true;
+  bool imu = true;
+  bool camera = false;
 };
 
 /**
- * @brief This class connects to a SensorService and provides methods to get
- * sensor data remotely.
+ * @brief The sensors of a remote server: receives its LiDAR, IMU and camera
+ * streams, each on a thread of its own, and reconnects by itself.
  *
+ * start() opens the streams that the options select, whether or not they have
+ * a callback, and the callbacks run on the streams' threads. The streams share
+ * one connection, which no other client uses: a consumer that wants a
+ * connection of its own has a client of its own.
+ *
+ * A sensor the server does not have is logged once and asked for again every
+ * second, like a server that cannot be reached.
  */
-class SensorsRemoteClient : public msensor::ILidar, public msensor::IImu {
+class SensorsRemoteClient : public ILidar, public IImu, public ICamera {
 public:
   explicit SensorsRemoteClient(const std::string &remote_ip,
                                RemoteClientOptions options = {});
-  virtual ~SensorsRemoteClient();
-  /// Establish the gRPC channel and prepare internal state.
-  void init() override;
-  /// Start background threads that pull data from the server.
+  ~SensorsRemoteClient() override;
+
+  /// Start receiving. No-op if already started.
   void start();
-  /// Stop background readers and tear down the connection.
+  /// Stop receiving; when this returns, no callback is running.
   void stop();
-  void startSampling() override;
-  void stopSampling() override;
 
   /// Register the single consumer of LiDAR scans.
   void setScanCallback(ScanCallback callback) override;
   /// Register the single consumer of IMU samples.
   void setImuCallback(ImuCallback callback) override;
+  /// Register the single consumer of camera frames. They only arrive with
+  /// RemoteClientOptions::camera.
+  void setFrameCallback(FrameCallback callback) override;
 
   /// LiDAR scans missing from the stream so far, counted from gaps in
   /// `header.sequence_number` (a jump back is a restart, not a loss; a
   /// reconnect starts a new stream). Thread-safe; monotonic.
-  uint64_t lostScans() const noexcept {
-    return lost_scans_.load(std::memory_order_relaxed);
-  }
+  uint64_t lostScans() const noexcept { return lidar_.lost(); }
   /// IMU samples missing from the stream so far; see lostScans().
-  uint64_t lostImuSamples() const noexcept {
-    return lost_imu_samples_.load(std::memory_order_relaxed);
-  }
+  uint64_t lostImuSamples() const noexcept { return imu_.lost(); }
+  /// Camera frames missing from the stream so far; see lostScans().
+  uint64_t lostFrames() const noexcept { return camera_.lost(); }
 
   /// Address of the sensor server this client connects to.
   const std::string &address() const noexcept { return remote_ip_; }
@@ -71,44 +81,36 @@ public:
   /// that sends nothing (a paused playback) is still up. Thread-safe.
   bool linkUp() const;
 
-  /// Time since the last LiDAR scan / IMU sample arrived, or nullopt when none
-  /// has arrived yet. Not reset by a reconnect. Thread-safe.
+  /// Time since the last scan, IMU sample or frame arrived, or nullopt when
+  /// none has arrived yet. Not reset by a reconnect. Thread-safe.
   std::optional<std::chrono::milliseconds> lastScanAge() const noexcept {
-    return ageSince(last_scan_ns_);
+    return lidar_.lastSampleAge();
   }
   std::optional<std::chrono::milliseconds> lastImuAge() const noexcept {
-    return ageSince(last_imu_ns_);
+    return imu_.lastSampleAge();
+  }
+  std::optional<std::chrono::milliseconds> lastFrameAge() const noexcept {
+    return camera_.lastSampleAge();
   }
 
+  // The rest of the driver interfaces. The server samples, not this client:
+  // use start() and stop().
+  void init() override {}
+  void startSampling() override {}
+  void stopSampling() override {}
+  /// Whether the camera stream is selected and the server connected.
+  bool isOpened() const override { return options_.camera && linkUp(); }
+  /// Clears the frame callback.
+  void release() override { setFrameCallback({}); }
+
 private:
-  /// steady_clock stamp (ns) of the latest sample of a stream; kNever before
-  /// the first.
-  static constexpr int64_t kNever = std::numeric_limits<int64_t>::min();
-  static std::optional<std::chrono::milliseconds>
-  ageSince(const std::atomic<int64_t> &stamp_ns) noexcept;
+  const std::string remote_ip_;
+  const RemoteClientOptions options_;
+  const std::shared_ptr<grpc::Channel> channel_;
 
-  std::string remote_ip_;
-  RemoteClientOptions options_;
-  std::shared_ptr<grpc::Channel> channel_;
-  std::unique_ptr<sensors::LidarService::Stub> lidar_stub_;
-  std::unique_ptr<sensors::ImuService::Stub> imu_stub_;
-
-  msensor::CallbackSlot<msensor::Scan3DI> scan_callback_;
-  msensor::CallbackSlot<msensor::IMUData> imu_callback_;
-
-  std::atomic<uint64_t> lost_scans_{0};
-  std::atomic<uint64_t> lost_imu_samples_{0};
-  std::atomic<int64_t> last_scan_ns_{kNever};
-  std::atomic<int64_t> last_imu_ns_{kNever};
-
-  // Active stream contexts, so stop() can cancel blocked reads.
-  std::mutex ctx_m_;
-  grpc::ClientContext *lidar_ctx_ = nullptr;
-  grpc::ClientContext *imu_ctx_ = nullptr;
-
-  // Last: joined before the members above are destroyed.
-  std::jthread read_thread_;
-  std::jthread imu_reader_thread_;
+  detail::RemoteStream<Scan3DI, sensors::PointCloud3> lidar_;
+  detail::RemoteStream<IMUData, sensors::IMUData> imu_;
+  detail::RemoteStream<CameraFrame, sensors::CameraStreamReply> camera_;
 };
 
 } // namespace msensor

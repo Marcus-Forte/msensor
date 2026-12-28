@@ -12,21 +12,64 @@
 #include "msensor/recorder/scan_recorder.hh"
 #include "msensor_server.hh"
 #include "recording.pb.h"
-#include "remote_camera_client.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <functional>
+#include <gmock/gmock.h>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
 using namespace std::chrono_literals;
+
+namespace {
+
+/// Polls until `condition` holds; false if it does not within `limit`.
+bool eventually(const std::function<bool()> &condition,
+                std::chrono::milliseconds limit = 5s) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return true;
+}
+
+/// Collects the warnings logged while it lives.
+class WarningLog {
+public:
+  WarningLog() {
+    msensor::log::setSink(
+        [this](msensor::log::Level level, std::string_view text) {
+          if (level == msensor::log::Level::warn) {
+            std::lock_guard lock(m_);
+            warnings_.emplace_back(text);
+          }
+        });
+  }
+  ~WarningLog() { msensor::log::setSink({}); }
+
+  std::vector<std::string> get() const {
+    std::lock_guard lock(m_);
+    return warnings_;
+  }
+
+private:
+  mutable std::mutex m_;
+  std::vector<std::string> warnings_;
+};
+
+} // namespace
 
 class TestClientServer : public ::testing::Test {
 public:
@@ -217,27 +260,59 @@ TEST(SensorsServerTest, SharedBusServesClientsAndOtherSubscribers) {
   imu->stopSampling();
 }
 
+// The texts are part of the protocol: clients tell a missing sensor from an
+// unreachable server by them (see stream_status.hh).
 TEST(SensorsServerTest, NullSharedBusServesUnavailable) {
-  msensor::SensorsServer server({.listen_address = "127.0.0.1:50081"}, nullptr);
+  const std::string address = "127.0.0.1:50081";
+  msensor::SensorsServer server({.listen_address = address}, nullptr);
   server.start();
+  const auto channel =
+      grpc::CreateChannel(address, grpc::InsecureChannelCredentials());
+
+  const auto expect_unavailable = [](auto &&reader, auto message,
+                                     const std::string &text) {
+    EXPECT_FALSE(reader->Read(&message));
+    const grpc::Status status = reader->Finish();
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNAVAILABLE);
+    EXPECT_EQ(status.error_message(), text);
+  };
+  grpc::ClientContext lidar, imu, camera;
+  expect_unavailable(
+      sensors::LidarService::NewStub(channel)->getLidarScan(&lidar, {}),
+      sensors::PointCloud3{}, "Lidar not available");
+  expect_unavailable(
+      sensors::ImuService::NewStub(channel)->getImuData(&imu, {}),
+      sensors::IMUData{}, "IMU not available");
+  expect_unavailable(
+      sensors::CameraService::NewStub(channel)->getCameraFrame(&camera, {}),
+      sensors::CameraStreamReply{}, "Camera not available");
   server.stop();
 }
 
-TEST_F(TestClientServer, MissingSensorsReportUnavailableWithoutCrashing) {
+// The client asks again every second, but says only once what is missing.
+TEST_F(TestClientServer, MissingSensorsAreReportedOnceEach) {
   auto empty_server =
       std::make_shared<msensor::SensorsServer>(msensor::Sensors{});
   empty_server->start();
-  msensor::SensorsRemoteClient c("localhost:50051");
-  c.start(); // streams end with UNAVAILABLE, client retries quietly
-  std::this_thread::sleep_for(200ms);
+  const WarningLog log;
+  msensor::SensorsRemoteClient c("localhost:50051", {.camera = true});
+  c.start();
+  EXPECT_TRUE(eventually([&] { return log.get().size() >= 3; }));
+  std::this_thread::sleep_for(1200ms); // the client asks once more
   c.stop();
   empty_server->stop();
+  using testing::HasSubstr;
+  EXPECT_THAT(log.get(), testing::UnorderedElementsAre(HasSubstr("no lidar"),
+                                                       HasSubstr("no imu"),
+                                                       HasSubstr("no camera")));
 }
 
 namespace {
 
 /// Emits exactly the samples a test pushes, like a driver's sampling thread.
-class FeedSensor : public msensor::ILidar, public msensor::IImu {
+class FeedSensor : public msensor::ILidar,
+                   public msensor::IImu,
+                   public msensor::ICamera {
 public:
   void init() override {}
   void startSampling() override {}
@@ -248,14 +323,22 @@ public:
   void setImuCallback(ImuCallback callback) override {
     imus_.setCallback(std::move(callback));
   }
+  void setFrameCallback(FrameCallback callback) override {
+    frames_.setCallback(std::move(callback));
+  }
+  bool isOpened() const override { return true; }
+  void release() override {}
   bool hasScanConsumer() const { return scans_.hasCallback(); }
   bool hasImuConsumer() const { return imus_.hasCallback(); }
+  bool hasFrameConsumer() const { return frames_.hasCallback(); }
   void push(msensor::Scan3DI scan) { scans_.emit(std::move(scan)); }
   void push(msensor::IMUData imu) { imus_.emit(std::move(imu)); }
+  void push(msensor::CameraFrame frame) { frames_.emit(std::move(frame)); }
 
 private:
   msensor::CallbackSlot<msensor::Scan3DI> scans_;
   msensor::CallbackSlot<msensor::IMUData> imus_;
+  msensor::CallbackSlot<msensor::CameraFrame> frames_;
 };
 
 msensor::Scan3DI makeScan(uint32_t seq, size_t points) {
@@ -266,6 +349,22 @@ msensor::Scan3DI makeScan(uint32_t seq, size_t points) {
     scan.points.push_back({f, -f, f * 0.5F, static_cast<float>(i % 256)});
   }
   return scan;
+}
+
+msensor::IMUData makeImu(uint32_t seq) {
+  msensor::IMUData imu{};
+  imu.header = {1'000'000'000ULL + seq, seq};
+  return imu;
+}
+
+/// Bytes that are no JPEG, which nothing between two ends looks at.
+msensor::CameraFrame makeFrame(uint32_t seq, size_t bytes) {
+  msensor::CameraFrame frame{{1'000'000'000ULL + seq, seq}, {}};
+  frame.jpeg.resize(bytes);
+  for (size_t i = 0; i < bytes; ++i) {
+    frame.jpeg[i] = static_cast<std::uint8_t>(i + i / 256 + seq);
+  }
+  return frame;
 }
 
 } // namespace
@@ -311,6 +410,43 @@ TEST(ClientServerContent, ScansArriveBitExact) {
           << "scan " << i;
     }
   }
+  client.stop();
+  server.stop();
+}
+
+// So do camera frames, also those above gRPC's default limit of 4 MiB.
+TEST(ClientServerContent, FramesArriveUnchanged) {
+  const std::string address = "127.0.0.1:50088";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed}, {.listen_address = address});
+  server.start();
+  std::mutex m;
+  std::vector<msensor::CameraFrame> received;
+  msensor::SensorsRemoteClient client(
+      address, {.lidar = false, .imu = false, .camera = true});
+  client.setFrameCallback([&](msensor::CameraFrame frame) {
+    std::lock_guard lock(m);
+    received.push_back(std::move(frame));
+  });
+  client.start();
+  ASSERT_TRUE(eventually([&] { return feed->hasFrameConsumer(); }));
+  EXPECT_FALSE(client.lastFrameAge().has_value());
+
+  const std::vector<size_t> sizes{1, 100'000, 5 * 1024 * 1024};
+  for (uint32_t i = 0; i < sizes.size(); ++i) {
+    const auto frame = makeFrame(i, sizes[i]);
+    feed->push(frame);
+    ASSERT_TRUE(eventually([&] {
+      std::lock_guard lock(m);
+      return received.size() > i;
+    }));
+    std::lock_guard lock(m);
+    EXPECT_EQ(received[i].header.timestamp, frame.header.timestamp);
+    EXPECT_EQ(received[i].header.sequence_number, frame.header.sequence_number);
+    EXPECT_TRUE(received[i].jpeg == frame.jpeg) << "frame " << i;
+  }
+  EXPECT_TRUE(client.lastFrameAge().has_value());
+  EXPECT_EQ(client.lostFrames(), 0U);
   client.stop();
   server.stop();
 }
@@ -697,13 +833,15 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
   server.start();
   driver->startSampling(); // paused until the client is there
 
-  msensor::RemoteCameraClient client(address, 8);
+  msensor::SensorsRemoteClient client(
+      address,
+      {.frame_queue_size = 8, .lidar = false, .imu = false, .camera = true});
   std::mutex m;
   std::condition_variable cv;
-  std::vector<sensors::CameraStreamReply> got;
-  client.setFrameCallback([&](const sensors::CameraStreamReply &frame) {
+  std::vector<msensor::CameraFrame> got;
+  client.setFrameCallback([&](msensor::CameraFrame frame) {
     std::lock_guard lock(m);
-    got.push_back(frame);
+    got.push_back(std::move(frame));
     cv.notify_all();
   });
   client.start();
@@ -721,11 +859,10 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
 
   ASSERT_EQ(got.size(), 3U);
   for (uint32_t i = 0; i < 3; ++i) {
-    EXPECT_EQ(got[i].image_data(), "frame " + std::to_string(i));
-    EXPECT_EQ(got[i].header().timestamp(),
-              1'001'000'000ULL + i * 100'000'000ULL);
-    EXPECT_EQ(got[i].header().sequence_number(), i == 0 ? 0 : i + 1);
-    EXPECT_EQ(got[i].encoding(), sensors::CameraEncoding::MJPEG);
+    EXPECT_EQ(std::string(got[i].jpeg.begin(), got[i].jpeg.end()),
+              "frame " + std::to_string(i));
+    EXPECT_EQ(got[i].header.timestamp, 1'001'000'000ULL + i * 100'000'000ULL);
+    EXPECT_EQ(got[i].header.sequence_number, i == 0 ? 0 : i + 1);
   }
   EXPECT_EQ(client.lostFrames(), 1U);
   std::filesystem::remove(path);
@@ -751,24 +888,205 @@ TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
   EXPECT_FALSE(reader->Read(&reply));
   EXPECT_EQ(reader->Finish().error_code(), grpc::StatusCode::UNAVAILABLE);
 
-  // The remote client says so once and keeps quiet; it stops promptly.
-  std::mutex m;
-  std::vector<std::string> warnings;
-  msensor::log::setSink([&](msensor::log::Level level, std::string_view text) {
-    if (level == msensor::log::Level::warn) {
-      std::lock_guard lock(m);
-      warnings.emplace_back(text);
-    }
-  });
-  {
-    msensor::RemoteCameraClient client(address);
-    client.start();
-    std::this_thread::sleep_for(2500ms);
-    client.stop();
-  }
-  msensor::log::setSink({});
-  ASSERT_EQ(warnings.size(), 1U);
-  EXPECT_NE(warnings[0].find("no camera"), std::string::npos);
+  // The remote client says so once and keeps quiet; the IMU, which is there but
+  // paused, is none of its business.
+  const WarningLog log;
+  msensor::SensorsRemoteClient client(address,
+                                      {.lidar = false, .camera = true});
+  client.start();
+  std::this_thread::sleep_for(2500ms);
+  client.stop();
+  EXPECT_THAT(log.get(), testing::ElementsAre(testing::HasSubstr("no camera")));
   server.stop();
   std::filesystem::remove(path);
+}
+
+// The camera needs much bandwidth and keeps the server's camera running, so a
+// client streams it only if asked to. Each stream is selected on its own.
+TEST(SensorsServerTest, ClientOpensOnlyTheSelectedStreams) {
+  const std::string address = "127.0.0.1:50084";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed, .imu = feed, .lidar = feed},
+                                {.listen_address = address});
+  server.start();
+  {
+    msensor::SensorsRemoteClient client(address);
+    const WarningLog log;
+    client.setFrameCallback([](const msensor::CameraFrame &) {});
+    EXPECT_THAT(log.get(), testing::ElementsAre(testing::HasSubstr("camera")));
+    client.start();
+    ASSERT_TRUE(eventually(
+        [&] { return feed->hasScanConsumer() && feed->hasImuConsumer(); }));
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(feed->hasFrameConsumer());
+    EXPECT_FALSE(client.isOpened());
+  }
+  ASSERT_TRUE(eventually(
+      [&] { return !feed->hasScanConsumer() && !feed->hasImuConsumer(); }));
+  {
+    msensor::SensorsRemoteClient client(
+        address, {.lidar = false, .imu = false, .camera = true});
+    client.start();
+    ASSERT_TRUE(eventually([&] { return feed->hasFrameConsumer(); }));
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(feed->hasScanConsumer());
+    EXPECT_FALSE(feed->hasImuConsumer());
+    EXPECT_TRUE(client.isOpened());
+  }
+  server.stop();
+}
+
+// The streams share a connection but neither a thread nor their flow control:
+// while the consumer of the frames is stuck, with far more of them on their way
+// than gRPC buffers, the other streams go on.
+TEST(SensorsServerTest, AStuckFrameConsumerDoesNotHoldUpTheOtherStreams) {
+  const std::string address = "127.0.0.1:50089";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed, .imu = feed, .lidar = feed},
+                                {.listen_address = address});
+  server.start();
+  std::atomic<bool> stuck{true};
+  std::atomic<int> frames{0}, scans{0}, imus{0};
+  msensor::SensorsRemoteClient client(address, {.scan_queue_size = 64,
+                                                .imu_queue_size = 4000,
+                                                .frame_queue_size = 8,
+                                                .camera = true});
+  client.setFrameCallback([&](const msensor::CameraFrame &) {
+    ++frames;
+    stuck.wait(true);
+  });
+  client.setScanCallback([&](const msensor::Scan3DI &) { ++scans; });
+  client.setImuCallback([&](const msensor::IMUData &) { ++imus; });
+  client.start();
+  EXPECT_TRUE(eventually([&] {
+    return feed->hasFrameConsumer() && feed->hasScanConsumer() &&
+           feed->hasImuConsumer();
+  }));
+
+  for (uint32_t i = 0; i < 8; ++i) {
+    feed->push(makeFrame(i, 4 * 1024 * 1024));
+  }
+  EXPECT_TRUE(eventually([&] { return frames == 1; }));
+  std::this_thread::sleep_for(200ms); // until the frames back up
+  for (uint32_t i = 0; i < 200; ++i) {
+    feed->push(makeImu(i));
+    if (i % 20 == 0) {
+      feed->push(makeScan(i / 20, 9600));
+    }
+  }
+  EXPECT_TRUE(eventually([&] { return imus == 200 && scans == 10; }));
+  EXPECT_EQ(frames, 1);
+
+  stuck = false; // before stop(), which waits for the callback
+  stuck.notify_all();
+  client.stop();
+  server.stop();
+}
+
+// start() on a running client changes nothing, and a stopped one starts again.
+TEST(SensorsServerTest, ClientCanBeRestarted) {
+  const std::string address = "127.0.0.1:50090";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
+  server.start();
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<uint32_t> imus;
+  msensor::SensorsRemoteClient client(address,
+                                      {.imu_queue_size = 64, .lidar = false});
+  client.setImuCallback([&](const msensor::IMUData &imu) {
+    std::lock_guard lock(m);
+    imus.push_back(imu.header.sequence_number);
+    cv.notify_all();
+  });
+  client.stop(); // not started: no-op
+  client.start();
+  client.start();
+  ASSERT_TRUE(eventually([&] { return feed->hasImuConsumer(); }));
+  pushImuSequence(*feed, m, cv, imus, {0, 1, 2});
+
+  client.stop();
+  ASSERT_TRUE(eventually([&] { return !feed->hasImuConsumer(); }));
+  client.start();
+  ASSERT_TRUE(eventually([&] { return feed->hasImuConsumer(); }));
+  pushImuSequence(*feed, m, cv, imus, {10, 11});
+  client.stop();
+  server.stop();
+  EXPECT_EQ(imus, (std::vector<uint32_t>{0, 1, 2, 10, 11}));
+  EXPECT_EQ(client.lostImuSamples(), 0U); // a restart is a new stream
+}
+
+namespace {
+
+/// Notes the connection each call comes from, and ends the call.
+class PeerLog {
+public:
+  grpc::Status note(const grpc::ServerContext &context) {
+    std::lock_guard lock(m_);
+    peers_.push_back(context.peer());
+    return grpc::Status::OK;
+  }
+  std::vector<std::string> get() const {
+    std::lock_guard lock(m_);
+    return peers_;
+  }
+
+private:
+  mutable std::mutex m_;
+  std::vector<std::string> peers_;
+};
+
+struct LidarPeers : sensors::LidarService::Service {
+  explicit LidarPeers(PeerLog &peers) : log(peers) {}
+  grpc::Status
+  getLidarScan(grpc::ServerContext *context,
+               const sensors::LidarStreamRequest *,
+               grpc::ServerWriter<sensors::PointCloud3> *) override {
+    return log.note(*context);
+  }
+  PeerLog &log;
+};
+
+struct CameraPeers : sensors::CameraService::Service {
+  explicit CameraPeers(PeerLog &peers) : log(peers) {}
+  grpc::Status
+  getCameraFrame(grpc::ServerContext *context,
+                 const sensors::CameraStreamRequest *,
+                 grpc::ServerWriter<sensors::CameraStreamReply> *) override {
+    return log.note(*context);
+  }
+  PeerLog &log;
+};
+
+} // namespace
+
+// The streams of one client share a connection; another client to the same
+// server has its own, which a consumer can rely on to keep them apart.
+TEST(SensorsServerTest, EachClientHasOneConnectionOfItsOwn) {
+  const std::string address = "127.0.0.1:50091";
+  PeerLog log;
+  LidarPeers lidar(log);
+  CameraPeers camera(log);
+  grpc::ServerBuilder builder;
+  builder.AddListeningPort(address, grpc::InsecureServerCredentials());
+  builder.RegisterService(&lidar);
+  builder.RegisterService(&camera);
+  const auto server = builder.BuildAndStart();
+  ASSERT_NE(server, nullptr);
+
+  const msensor::RemoteClientOptions options{.imu = false, .camera = true};
+  msensor::SensorsRemoteClient first(address, options);
+  first.start();
+  ASSERT_TRUE(eventually([&] { return log.get().size() >= 2; }));
+  EXPECT_EQ(log.get()[0], log.get()[1]);
+
+  msensor::SensorsRemoteClient second(address, options);
+  second.start();
+  EXPECT_TRUE(eventually([&] {
+    const auto peers = log.get();
+    return std::set<std::string>(peers.begin(), peers.end()).size() == 2;
+  }));
+  first.stop();
+  second.stop();
+  server->Shutdown();
 }

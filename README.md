@@ -2,7 +2,7 @@
 
 A C++23 sensor driver framework that serves LiDAR, IMU and camera data over gRPC.
 
-Drivers implement small abstract interfaces (`ILidar`, `IImu`, `ICamera`) and know nothing about gRPC. The remote client and the recording player implement `ILidar` and `IImu` too, so a consumer uses the same code for a local, a remote or a recorded sensor.
+Drivers implement small abstract interfaces (`ILidar`, `IImu`, `ICamera`) and know nothing about gRPC. The remote client and the recording player implement them too, so a consumer uses the same code for a local, a remote or a recorded sensor.
 
 | Sensor | Drivers |
 | --- | --- |
@@ -80,7 +80,7 @@ Add msensor with `add_subdirectory()` and link what you need:
 | Target | Contents |
 | --- | --- |
 | `msensor::msensor` | Sensor types, client, recordings and protos: all a consumer needs |
-| `msensor::client` | `SensorsRemoteClient`, `RemoteCameraClient` |
+| `msensor::client` | `SensorsRemoteClient`: LiDAR, IMU and camera of a server |
 | `msensor::scan_recorder` | Reads, writes and replays `.pbscan` recordings |
 | `msensor::mid360_factory` | `makeMid360()`: a configured Mid360, without a server |
 | `msensor::server`, `msensor::bus` | Serves drivers over gRPC; the in-process bus behind it |
@@ -93,13 +93,17 @@ The dependencies are protobuf, gRPC, jsoncpp and the Livox SDK (a submodule). `M
 ```cpp
 #include "sensors_remote_client.hh"
 
-msensor::SensorsRemoteClient client("sensor-host:50051", {.imu_queue_size = 1000});
+msensor::SensorsRemoteClient client("sensor-host:50051",
+                                    {.imu_queue_size = 1000, .camera = true});
 client.setScanCallback([](msensor::Scan3DI scan) { /* ... */ });
-client.setImuCallback([](msensor::IMUData imu) { /* ... */ });   // acceleration in g
+client.setImuCallback([](msensor::IMUData imu) { /* ... */ });          // acceleration in g
+client.setFrameCallback([](msensor::CameraFrame frame) { /* ... */ });  // JPEG bytes
 client.start();
 ```
 
-The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`). The queue sizes say how far it may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
+`RemoteClientOptions` selects the streams: LiDAR and IMU are on by default, the camera is off, because it needs far more bandwidth. The queue sizes say how far the client may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
+
+The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`, `lostFrames()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`, `lastFrameAge()`).
 
 Clients in other languages can be generated from `proto/`.
 

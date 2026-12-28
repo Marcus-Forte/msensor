@@ -553,6 +553,18 @@ TEST(SensorStreamReactor, PublishingDoesNotWaitForAStalledHook) {
 
 // ---- Client limit ----
 
+TEST(StreamStatus, AMissingSensorIsNotTakenForAnotherFailure) {
+  using grpc::StatusCode;
+  using msensor::isSensorNotAvailable;
+  EXPECT_TRUE(isSensorNotAvailable(msensor::sensorNotAvailable("Camera")));
+  EXPECT_TRUE(isSensorNotAvailable({StatusCode::UNIMPLEMENTED, ""}));
+  EXPECT_FALSE(isSensorNotAvailable(grpc::Status::OK));
+  EXPECT_FALSE(isSensorNotAvailable(
+      {StatusCode::UNAVAILABLE, "failed to connect to all addresses"}));
+  EXPECT_FALSE(isSensorNotAvailable(
+      {StatusCode::RESOURCE_EXHAUSTED, "Too many clients on this stream"}));
+}
+
 TEST(ClientLimit, GrantsAtMostMaxAndReleasesSlots) {
   msensor::ClientLimit limit(2);
   EXPECT_TRUE(limit.tryAcquire());

@@ -1,4 +1,5 @@
 #include "IFileMock.hh"
+#include "msensor/conversions/camera_conversions.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_player.hh"
@@ -454,6 +455,36 @@ TEST(CameraRecording, FrameRoundTripsThroughRecorderAndPlayer) {
   ASSERT_TRUE(player.getLastEntry().has_camera());
   EXPECT_EQ(player.getLastEntry().camera().SerializeAsString(),
             frame.SerializeAsString());
+  EXPECT_FALSE(player.next());
+  std::filesystem::remove(path);
+}
+
+// A frame a client received is stored as the message its server streamed.
+TEST(CameraRecording, AFrameIsStoredLikeItsMessage) {
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("msensor_camera_frame_" + std::to_string(::getpid()) + ".pbscan");
+  // A JPEG up to its frame header, so the message has a size: 640 x 480.
+  const CameraFrame frame{
+      {123456789012ULL, 42},
+      {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x07, 0x08, 0x01, 0xE0, 0x02, 0x80}};
+  const CameraFrame empty{{123456789013ULL, 43}, {}};
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.record(frame); // ignored: not started
+    recorder.start(path.string());
+    recorder.record(frame);
+    recorder.record(empty);
+  }
+  ScanPlayer player(path);
+  for (const CameraFrame &recorded : {frame, empty}) {
+    sensors::CameraStreamReply streamed;
+    toProtobuf(recorded, streamed);
+    ASSERT_TRUE(player.next());
+    ASSERT_TRUE(player.getLastEntry().has_camera());
+    EXPECT_EQ(player.getLastEntry().camera().SerializeAsString(),
+              streamed.SerializeAsString());
+  }
   EXPECT_FALSE(player.next());
   std::filesystem::remove(path);
 }
