@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record the sensor scans (LiDAR + IMU) of a msensor server into a Docker volume
+# Record the sensor streams (LiDAR, IMU, camera) of a msensor server into a Docker volume
 # by running `remote_recorder` from the msensor image. Meant for the Raspberry Pi.
 #
 # Ctrl-C (or SIGTERM) stops the recording cleanly and closes the .pbscan file.

@@ -21,12 +21,10 @@ void request_stop(int) { g_should_stop = true; }
 void print_usage(const char *program) {
   std::cout
       << "Usage: " << program
-      << " -a <host:port> [-o <output.pbscan>] [--camera]\n"
+      << " -a <host:port> [-o <output.pbscan>]\n"
       << "  -a, --address <host:port>  Sensor server to record (required)\n"
       << "  -o, --output <file>        Recording to write [default: "
          "scan_<time>.pbscan]\n"
-      << "  -c, --camera               Record the camera stream too (much "
-         "larger files)\n"
       << "  -h, --help                 Show this help message\n"
       << "Ctrl-C stops the recording and closes the file.\n";
 }
@@ -36,17 +34,15 @@ void print_usage(const char *program) {
 int main(int argc, char **argv) {
   std::string address;
   std::string output;
-  bool record_camera = false;
 
   static const option long_options[] = {
       {"address", required_argument, nullptr, 'a'},
       {"output", required_argument, nullptr, 'o'},
-      {"camera", no_argument, nullptr, 'c'},
       {"help", no_argument, nullptr, 'h'},
       {nullptr, 0, nullptr, 0}};
 
   int opt;
-  while ((opt = getopt_long(argc, argv, "a:o:ch", long_options, nullptr)) !=
+  while ((opt = getopt_long(argc, argv, "a:o:h", long_options, nullptr)) !=
          -1) {
     switch (opt) {
     case 'a':
@@ -54,9 +50,6 @@ int main(int argc, char **argv) {
       break;
     case 'o':
       output = optarg;
-      break;
-    case 'c':
-      record_camera = true;
       break;
     case 'h':
       print_usage(argv[0]);
@@ -121,9 +114,7 @@ int main(int argc, char **argv) {
   camera.setFrameCallback(save(frames_saved, "camera frames"));
   lidar.startSampling();
   imu.startSampling();
-  if (record_camera) {
-    camera.startSampling();
-  }
+  camera.startSampling();
 
   while (!g_should_stop.load()) {
     std::this_thread::sleep_for(kIdleSleep);
@@ -135,16 +126,10 @@ int main(int argc, char **argv) {
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
   std::cout << "Saved entries - LiDAR: " << scans_saved
-            << ", IMU: " << imu_samples_saved;
-  if (record_camera) {
-    std::cout << ", Camera: " << frames_saved;
-  }
-  std::cout << std::endl;
+            << ", IMU: " << imu_samples_saved << ", Camera: " << frames_saved
+            << std::endl;
   std::cout << "Lost entries - LiDAR: " << lidar.lost()
-            << ", IMU: " << imu.lost();
-  if (record_camera) {
-    std::cout << ", Camera: " << camera.lost();
-  }
-  std::cout << std::endl;
+            << ", IMU: " << imu.lost() << ", Camera: " << camera.lost()
+            << std::endl;
   return 0;
 }

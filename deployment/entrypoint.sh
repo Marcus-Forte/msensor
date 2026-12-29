@@ -6,7 +6,7 @@ print_usage() {
   cat <<'EOF'
 Available apps (run as CMD/args):
   sensor_publisher [config.json]
-  remote_recorder -a <host:port> [-o output.pbscan] [--camera]
+  remote_recorder -a <host:port> [-o output.pbscan]
   playback_publisher -f <file> [-s <speed>] [-p <port>] [--autoplay]
   scan_checker -f <file>
 
