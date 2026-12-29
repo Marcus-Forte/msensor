@@ -237,9 +237,6 @@ def stream_camera(
                     logger.warning(f"Unsupported encoding: {camera_data.encoding}")
                     continue
 
-                # Flip image to correct camera orientation (vertical + horizontal).
-                img_rgb = np.flip(img_rgb, axis=(0, 1)).copy()
-
                 # Display the current frame in the GUI rather than attaching it to the 3D scene.
                 if gui_image_handle is None:
                     gui_image_handle = server.gui.add_image(
