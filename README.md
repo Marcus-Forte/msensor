@@ -169,4 +169,16 @@ build/gcc/test/bench_msensor --passes 3 run.pbscan
 
 Over time I came to dislike what ROS did to my projects: it brought in a big dependency, coupled my code to it and forced me into a generic, one-size-fits-all framework.
 
-I wanted to create a thing of my own, based on gRPC, which I like a lot.
+- **Dependency.** ROS2 is an environment more than a library: it brings its own build system and middleware, and each release fully supports only one Ubuntu LTS. gRPC is not small either, but I just link it.
+- **Coupling.** Nodes, executors and message types tend to spread through the application. Here a consumer sees a small interface and a plain struct, and gRPC stays in `grpc/`.
+- **One size fits all.** Parameters, launch files, lifecycles and QoS profiles serve robots with many processes. I only need to move a few kinds of samples from one host to a few consumers, with bounded queues and counted losses.
+
+I wanted to create a thing of my own, based on gRPC, which I like a lot. This is what I lose with it:
+
+- **Drivers.** ROS already has them for many sensors, the Mid360 and the RPLidar included. Here I write and maintain each one.
+- **Tools.** No RViz, rosbag2 or `ros2 topic`, only a small Python viewer and a recording format of its own.
+- **Transforms and time alignment.** No tf2 or `message_filters`. Samples carry no frame ID, so a consumer has to know where each sensor is mounted and match the stamps itself.
+- **Networking.** No discovery, encryption, authentication or best-effort delivery. gRPC runs over TCP, so on a poor link a lost packet delays the samples behind it.
+- **Ecosystem.** Nav2, robot_localization and many other packages expect ROS topics, and msensor has no bridge to them.
+
+For a few sensors feeding one application, that is a good trade. A robot with many nodes, or one that needs Nav2, is better off with ROS2.
