@@ -1,20 +1,29 @@
 #pragma once
 
-// Private to msensor's remote clients: the reconnecting read loop of one
-// server stream and its loss bookkeeping.
+// Private to RemoteSensor (remote_sensors.hh): the reader of one server stream,
+// with its reconnects and its loss bookkeeping.
 
 #include <grpcpp/client_context.h>
 #include <grpcpp/support/status.h>
+#include <grpcpp/support/sync_stream.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
+#include <thread>
+#include <utility>
 
+#include "msensor/interface/CallbackSlot.hh"
 #include "msensor/log/log.hh"
 #include "sequence_gap_counter.hh"
+#include "stream_status.hh"
 
 namespace msensor::detail {
 
@@ -68,58 +77,115 @@ private:
   bool warned_ = false;
 };
 
-/// What readLoop does by default when a stream ends: say so and try again.
-inline void logStreamEnd(const char *name, const grpc::Status &status) {
-  if (status.ok()) {
-    log::warn("Remote {} stream ended; reconnecting.", name);
-  } else {
-    log::warn("Unable to read remote {}: {}", name, status.error_message());
-  }
-}
+/**
+ * @brief Receives one stream of a sensor server on a thread of its own and
+ * hands every sample to a callback.
+ *
+ * The end of a stream is taken as temporary: it is opened again after
+ * kReconnectDelay, so a running consumer survives a server restart or a
+ * playback that reaches its end.
+ */
+template <class Sample, class Message> class RemoteStream {
+public:
+  /// Starts the RPC; called on the reader thread for every connection.
+  using Open =
+      std::function<std::unique_ptr<grpc::ClientReaderInterface<Message>>(
+          grpc::ClientContext *)>;
+  using Convert = Sample (*)(const Message &);
 
-/// Opens a stream, forwards every message to `on_msg`, and reopens the stream
-/// after a delay when it ends. `active` always points at the live context (or
-/// is null), under `m`, so stop() can cancel a blocked Read(). Stream closure
-/// is treated as temporary so a running consumer survives a server restart or
-/// a finite playback reaching its end. `on_end(name, status)` reports each
-/// closure.
-template <class Msg, class Open, class OnConnect, class OnMsg,
-          class OnEnd = decltype(&logStreamEnd)>
-void readLoop(std::stop_token st, std::mutex &m, grpc::ClientContext *&active,
-              const char *name, Open open, OnConnect on_connect, OnMsg on_msg,
-              OnEnd on_end = &logStreamEnd) {
-  while (!st.stop_requested()) {
-    grpc::ClientContext context;
-    {
-      std::lock_guard lock(m);
-      if (st.stop_requested()) {
+  /// `name` is the sensor's name in the log.
+  RemoteStream(const char *name, Open open, Convert convert)
+      : name_(name), open_(std::move(open)), convert_(convert) {}
+
+  /// The consumer; it may change while the stream runs (see CallbackSlot).
+  void setCallback(typename CallbackSlot<Sample>::Callback callback) {
+    callback_.setCallback(std::move(callback));
+  }
+
+  /// Starts the reader thread. No-op if it runs already.
+  void start() {
+    if (!reader_.joinable()) {
+      reader_ =
+          std::jthread([this](const std::stop_token &stop) { run(stop); });
+    }
+  }
+
+  /// Ends the stream and joins the reader thread. No-op if it does not run.
+  void stop() {
+    reader_ = std::jthread(); // the old one is asked to stop and joined
+  }
+
+  /// Whether it is started. Not thread-safe with start() and stop().
+  bool started() const noexcept { return reader_.joinable(); }
+
+  /// Samples missing from the stream since construction.
+  uint64_t lost() const noexcept {
+    return lost_.load(std::memory_order_relaxed);
+  }
+
+  /// Time since the last sample arrived; nullopt before the first.
+  std::optional<std::chrono::milliseconds> lastSampleAge() const noexcept {
+    const Clock::time_point arrival =
+        last_arrival_.load(std::memory_order_relaxed);
+    if (arrival == kNever) {
+      return std::nullopt;
+    }
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::max(Clock::duration::zero(), Clock::now() - arrival));
+  }
+
+private:
+  using Clock = std::chrono::steady_clock;
+  static constexpr Clock::time_point kNever = Clock::time_point::min();
+
+  // Reader thread.
+  void run(const std::stop_token &stop) {
+    LossTracker loss(name_, lost_);
+    bool absence_reported = false;
+    while (!stop.stop_requested()) {
+      grpc::ClientContext context;
+      // Ends a Read() that waits on a silent stream.
+      const std::stop_callback cancel(stop, [&] { context.TryCancel(); });
+
+      loss.reconnected();
+      const auto reader = open_(&context);
+      Message message;
+      while (reader->Read(&message)) {
+        last_arrival_.store(Clock::now(), std::memory_order_relaxed);
+        absence_reported = false;
+        Sample sample = convert_(message);
+        loss.observe(sample.header.sequence_number);
+        callback_.emit(std::move(sample));
+      }
+      const grpc::Status status = reader->Finish();
+
+      if (stop.stop_requested()) {
         return;
       }
-      active = &context;
-    }
-
-    grpc::Status status;
-    on_connect();
-    {
-      auto reader = open(&context);
-      Msg msg;
-      while (reader->Read(&msg)) {
-        on_msg(msg);
+      if (isSensorNotAvailable(status)) {
+        if (!absence_reported) {
+          log::warn("The server has no {}: nothing is received from it (still "
+                    "asking once a second).",
+                    name_);
+          absence_reported = true;
+        }
+      } else if (status.ok()) {
+        log::warn("Remote {} stream ended; reconnecting.", name_);
+      } else {
+        log::warn("Unable to read remote {}: {}", name_,
+                  status.error_message());
       }
-      status = reader->Finish();
+      interruptibleSleep(stop, kReconnectDelay);
     }
-
-    {
-      std::lock_guard lock(m);
-      active = nullptr;
-    }
-
-    if (st.stop_requested()) {
-      return;
-    }
-    on_end(name, status);
-    interruptibleSleep(st, kReconnectDelay);
   }
-}
+
+  const char *name_;
+  const Open open_;
+  const Convert convert_;
+  CallbackSlot<Sample> callback_;
+  std::atomic<uint64_t> lost_{0};
+  std::atomic<Clock::time_point> last_arrival_{kNever};
+  std::jthread reader_; // last: joined before the members above are destroyed
+};
 
 } // namespace msensor::detail

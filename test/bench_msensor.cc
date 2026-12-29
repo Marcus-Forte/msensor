@@ -48,7 +48,7 @@
 #include "msensor_server.hh"
 #include "recording.pb.h"
 #include <opencv2/core.hpp>
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 
 namespace {
 
@@ -470,8 +470,8 @@ PassResult recordAll(const Recording &rec, bool *identical) {
 
 // ---------------------------------------------------------------------------
 // gRPC: a driver stand-in that emits on demand, served by SensorsServer and
-// consumed through SensorsRemoteClient. Each sample is sent only after the
-// previous one has reached the client callback (ping-pong), so no sample is
+// consumed through RemoteLidar and RemoteImu. Each sample is sent only after
+// the previous one has reached the client callback (ping-pong), so no sample is
 // skipped by the server's latest-wins policy and every row is deterministic.
 
 class FeedSensor : public msensor::ILidar, public msensor::IImu {
@@ -521,7 +521,8 @@ template <class T> struct Mailbox {
 struct GrpcRig {
   std::shared_ptr<FeedSensor> feed = std::make_shared<FeedSensor>();
   std::unique_ptr<msensor::SensorsServer> server;
-  std::unique_ptr<msensor::SensorsRemoteClient> client;
+  std::unique_ptr<msensor::RemoteLidar> lidar;
+  std::unique_ptr<msensor::RemoteImu> imu;
   Mailbox<msensor::Scan3DI> scans;
   Mailbox<msensor::IMUData> imus;
 
@@ -530,15 +531,19 @@ struct GrpcRig {
         msensor::Sensors{.imu = feed, .lidar = feed},
         msensor::ServerOptions{.listen_address = address});
     server->start();
-    client = std::make_unique<msensor::SensorsRemoteClient>(address);
-    client->setScanCallback(
+    const msensor::ServerConnection connection(address);
+    lidar = std::make_unique<msensor::RemoteLidar>(connection);
+    lidar->setScanCallback(
         [this](msensor::Scan3DI scan) { scans.put(std::move(scan)); });
-    client->setImuCallback([this](msensor::IMUData imu) { imus.put(imu); });
-    client->start();
+    lidar->startSampling();
+    imu = std::make_unique<msensor::RemoteImu>(connection);
+    imu->setImuCallback([this](msensor::IMUData sample) { imus.put(sample); });
+    imu->startSampling();
   }
 
   ~GrpcRig() {
-    client->stop();
+    lidar->stopSampling();
+    imu->stopSampling();
     server->stop();
   }
 

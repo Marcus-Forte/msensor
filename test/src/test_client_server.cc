@@ -12,21 +12,64 @@
 #include "msensor/recorder/scan_recorder.hh"
 #include "msensor_server.hh"
 #include "recording.pb.h"
-#include "remote_camera_client.hh"
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <functional>
+#include <gmock/gmock.h>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
 using namespace std::chrono_literals;
+
+namespace {
+
+/// Polls until `condition` holds; false if it does not within `limit`.
+bool eventually(const std::function<bool()> &condition,
+                std::chrono::milliseconds limit = 5s) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return true;
+}
+
+/// Collects the warnings logged while it lives.
+class WarningLog {
+public:
+  WarningLog() {
+    msensor::log::setSink(
+        [this](msensor::log::Level level, std::string_view text) {
+          if (level == msensor::log::Level::warn) {
+            std::lock_guard lock(m_);
+            warnings_.emplace_back(text);
+          }
+        });
+  }
+  ~WarningLog() { msensor::log::setSink({}); }
+
+  std::vector<std::string> get() const {
+    std::lock_guard lock(m_);
+    return warnings_;
+  }
+
+private:
+  mutable std::mutex m_;
+  std::vector<std::string> warnings_;
+};
+
+} // namespace
 
 class TestClientServer : public ::testing::Test {
 public:
@@ -35,11 +78,9 @@ public:
     imu = std::make_shared<msensor::SimImu>();
     server = std::make_shared<msensor::SensorsServer>(
         msensor::Sensors{.imu = imu, .lidar = lidar});
-    client = std::make_shared<msensor::SensorsRemoteClient>("localhost:50051");
   }
 
   void TearDown() override {
-    client->stop();
     server->stop();
     lidar->stopSampling();
     imu->stopSampling();
@@ -49,7 +90,6 @@ protected:
   std::shared_ptr<msensor::SimLidar> lidar;
   std::shared_ptr<msensor::SimImu> imu;
   std::shared_ptr<msensor::SensorsServer> server;
-  std::shared_ptr<msensor::SensorsRemoteClient> client;
 };
 
 TEST_F(TestClientServer, StreamsScansAndImuToClient) {
@@ -60,13 +100,18 @@ TEST_F(TestClientServer, StreamsScansAndImuToClient) {
   bool got_scan = false;
   bool got_imu = false;
 
-  client->setScanCallback([&](const msensor::Scan3DI &sample) {
+  // After the variables their callbacks use, so they stop before those are
+  // gone.
+  const msensor::ServerConnection connection("localhost:50051");
+  msensor::RemoteLidar remote_lidar(connection);
+  msensor::RemoteImu remote_imu(connection);
+  remote_lidar.setScanCallback([&](const msensor::Scan3DI &sample) {
     std::lock_guard lock(m);
     scan = sample;
     got_scan = true;
     cv.notify_all();
   });
-  client->setImuCallback([&](const msensor::IMUData &sample) {
+  remote_imu.setImuCallback([&](const msensor::IMUData &sample) {
     std::lock_guard lock(m);
     imu_sample = sample;
     got_imu = true;
@@ -76,7 +121,8 @@ TEST_F(TestClientServer, StreamsScansAndImuToClient) {
   server->start();
   lidar->startSampling();
   imu->startSampling();
-  client->start();
+  remote_lidar.startSampling();
+  remote_imu.startSampling();
 
   {
     std::unique_lock lock(m);
@@ -198,7 +244,7 @@ TEST(SensorsServerTest, SharedBusServesClientsAndOtherSubscribers) {
   server.start();
   imu->startSampling();
 
-  msensor::SensorsRemoteClient client(address);
+  msensor::RemoteImu client{msensor::ServerConnection(address)};
   std::mutex m;
   std::condition_variable cv;
   int received = 0;
@@ -207,38 +253,77 @@ TEST(SensorsServerTest, SharedBusServesClientsAndOtherSubscribers) {
     ++received;
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
   {
     std::unique_lock lock(m);
     EXPECT_TRUE(cv.wait_for(lock, 5s, [&] { return received >= 5; }));
   }
   EXPECT_GE(local->size(), 5U);
-  client.stop();
+  client.stopSampling();
   server.stop();
   imu->stopSampling();
 }
 
+// The texts are part of the protocol: clients tell a missing sensor from an
+// unreachable server by them (see stream_status.hh).
 TEST(SensorsServerTest, NullSharedBusServesUnavailable) {
-  msensor::SensorsServer server({.listen_address = "127.0.0.1:50081"}, nullptr);
+  const std::string address = "127.0.0.1:50081";
+  msensor::SensorsServer server({.listen_address = address}, nullptr);
   server.start();
+  const auto channel =
+      grpc::CreateChannel(address, grpc::InsecureChannelCredentials());
+
+  const auto expect_unavailable = [](auto &&reader, auto message,
+                                     const std::string &text) {
+    EXPECT_FALSE(reader->Read(&message));
+    const grpc::Status status = reader->Finish();
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNAVAILABLE);
+    EXPECT_EQ(status.error_message(), text);
+  };
+  grpc::ClientContext lidar, imu, camera;
+  expect_unavailable(
+      sensors::LidarService::NewStub(channel)->getLidarScan(&lidar, {}),
+      sensors::PointCloud3{}, "Lidar not available");
+  expect_unavailable(
+      sensors::ImuService::NewStub(channel)->getImuData(&imu, {}),
+      sensors::IMUData{}, "IMU not available");
+  expect_unavailable(
+      sensors::CameraService::NewStub(channel)->getCameraFrame(&camera, {}),
+      sensors::CameraStreamReply{}, "Camera not available");
   server.stop();
 }
 
-TEST_F(TestClientServer, MissingSensorsReportUnavailableWithoutCrashing) {
+// A missing sensor is asked for again every second, but reported only once.
+TEST_F(TestClientServer, MissingSensorsAreReportedOnceEach) {
   auto empty_server =
       std::make_shared<msensor::SensorsServer>(msensor::Sensors{});
   empty_server->start();
-  msensor::SensorsRemoteClient c("localhost:50051");
-  c.start(); // streams end with UNAVAILABLE, client retries quietly
-  std::this_thread::sleep_for(200ms);
-  c.stop();
+  const WarningLog log;
+  const msensor::ServerConnection connection("localhost:50051");
+  msensor::RemoteLidar remote_lidar(connection);
+  msensor::RemoteImu remote_imu(connection);
+  msensor::RemoteCamera remote_camera(connection);
+  remote_lidar.startSampling();
+  remote_imu.startSampling();
+  remote_camera.startSampling();
+  EXPECT_TRUE(eventually([&] { return log.get().size() >= 3; }));
+  std::this_thread::sleep_for(1200ms); // they are asked for once more
+  remote_lidar.stopSampling();
+  remote_imu.stopSampling();
+  remote_camera.stopSampling();
   empty_server->stop();
+  using testing::HasSubstr;
+  EXPECT_THAT(log.get(), testing::UnorderedElementsAre(HasSubstr("no lidar"),
+                                                       HasSubstr("no imu"),
+                                                       HasSubstr("no camera")));
 }
 
 namespace {
 
 /// Emits exactly the samples a test pushes, like a driver's sampling thread.
-class FeedSensor : public msensor::ILidar, public msensor::IImu {
+class FeedSensor : public msensor::ILidar,
+                   public msensor::IImu,
+                   public msensor::ICamera {
 public:
   void init() override {}
   void startSampling() override {}
@@ -249,14 +334,22 @@ public:
   void setImuCallback(ImuCallback callback) override {
     imus_.setCallback(std::move(callback));
   }
+  void setFrameCallback(FrameCallback callback) override {
+    frames_.setCallback(std::move(callback));
+  }
+  bool isOpened() const override { return true; }
+  void release() override {}
   bool hasScanConsumer() const { return scans_.hasCallback(); }
   bool hasImuConsumer() const { return imus_.hasCallback(); }
+  bool hasFrameConsumer() const { return frames_.hasCallback(); }
   void push(msensor::Scan3DI scan) { scans_.emit(std::move(scan)); }
   void push(msensor::IMUData imu) { imus_.emit(std::move(imu)); }
+  void push(msensor::CameraFrame frame) { frames_.emit(std::move(frame)); }
 
 private:
   msensor::CallbackSlot<msensor::Scan3DI> scans_;
   msensor::CallbackSlot<msensor::IMUData> imus_;
+  msensor::CallbackSlot<msensor::CameraFrame> frames_;
 };
 
 msensor::Scan3DI makeScan(uint32_t seq, size_t points) {
@@ -269,6 +362,22 @@ msensor::Scan3DI makeScan(uint32_t seq, size_t points) {
   return scan;
 }
 
+msensor::IMUData makeImu(uint32_t seq) {
+  msensor::IMUData imu{};
+  imu.header = {1'000'000'000ULL + seq, seq};
+  return imu;
+}
+
+/// Bytes that are no JPEG, which nothing between two ends looks at.
+msensor::CameraFrame makeFrame(uint32_t seq, size_t bytes) {
+  msensor::CameraFrame frame{{1'000'000'000ULL + seq, seq}, {}};
+  frame.jpeg.resize(bytes);
+  for (size_t i = 0; i < bytes; ++i) {
+    frame.jpeg[i] = static_cast<std::uint8_t>(i + i / 256 + seq);
+  }
+  return frame;
+}
+
 } // namespace
 
 // Scans pass the server's conversion, the wire and the client's conversion
@@ -278,7 +387,7 @@ TEST(ClientServerContent, ScansArriveBitExact) {
   auto feed = std::make_shared<FeedSensor>();
   msensor::SensorsServer server({.lidar = feed}, {.listen_address = address});
   server.start();
-  msensor::SensorsRemoteClient client(address);
+  msensor::RemoteLidar client{msensor::ServerConnection(address)};
 
   std::mutex m;
   std::condition_variable cv;
@@ -288,7 +397,7 @@ TEST(ClientServerContent, ScansArriveBitExact) {
     received.push_back(std::move(scan));
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
   for (int i = 0; i < 500 && !feed->hasScanConsumer(); ++i) {
     std::this_thread::sleep_for(10ms);
   }
@@ -312,7 +421,43 @@ TEST(ClientServerContent, ScansArriveBitExact) {
           << "scan " << i;
     }
   }
-  client.stop();
+  client.stopSampling();
+  server.stop();
+}
+
+// So do camera frames, also those above gRPC's default limit of 4 MiB.
+TEST(ClientServerContent, FramesArriveUnchanged) {
+  const std::string address = "127.0.0.1:50088";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed}, {.listen_address = address});
+  server.start();
+  std::mutex m;
+  std::vector<msensor::CameraFrame> received;
+  msensor::RemoteCamera client{msensor::ServerConnection(address)};
+  client.setFrameCallback([&](msensor::CameraFrame frame) {
+    std::lock_guard lock(m);
+    received.push_back(std::move(frame));
+  });
+  client.startSampling();
+  ASSERT_TRUE(eventually([&] { return feed->hasFrameConsumer(); }));
+  EXPECT_FALSE(client.lastSampleAge().has_value());
+
+  const std::vector<size_t> sizes{1, 100'000, 5 * 1024 * 1024};
+  for (uint32_t i = 0; i < sizes.size(); ++i) {
+    const auto frame = makeFrame(i, sizes[i]);
+    feed->push(frame);
+    ASSERT_TRUE(eventually([&] {
+      std::lock_guard lock(m);
+      return received.size() > i;
+    }));
+    std::lock_guard lock(m);
+    EXPECT_EQ(received[i].header.timestamp, frame.header.timestamp);
+    EXPECT_EQ(received[i].header.sequence_number, frame.header.sequence_number);
+    EXPECT_TRUE(received[i].jpeg == frame.jpeg) << "frame " << i;
+  }
+  EXPECT_TRUE(client.lastSampleAge().has_value());
+  EXPECT_EQ(client.lost(), 0U);
+  client.stopSampling();
   server.stop();
 }
 
@@ -326,7 +471,7 @@ std::vector<uint32_t> imuBurst(const std::string &address, uint32_t queue_size,
   auto feed = std::make_shared<FeedSensor>();
   msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
   server.start();
-  msensor::SensorsRemoteClient client(address, {.imu_queue_size = queue_size});
+  msensor::RemoteImu client{msensor::ServerConnection(address), queue_size};
 
   std::mutex m;
   std::condition_variable cv;
@@ -336,7 +481,7 @@ std::vector<uint32_t> imuBurst(const std::string &address, uint32_t queue_size,
     seqs.push_back(imu.header.sequence_number);
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
   for (int i = 0; i < 500 && !feed->hasImuConsumer(); ++i) {
     std::this_thread::sleep_for(10ms); // polling for the stream to attach
   }
@@ -353,7 +498,7 @@ std::vector<uint32_t> imuBurst(const std::string &address, uint32_t queue_size,
     EXPECT_TRUE(cv.wait_for(
         lock, 10s, [&] { return !seqs.empty() && seqs.back() == burst - 1; }));
   }
-  client.stop();
+  client.stopSampling();
   server.stop();
   std::lock_guard lock(m);
   return seqs;
@@ -400,7 +545,7 @@ TEST(SensorsServerTest, ServesASingleSensor) {
   lidar->startSampling();
   msensor::SensorsServer server({.lidar = lidar}, {.listen_address = address});
   server.start();
-  msensor::SensorsRemoteClient client(address);
+  msensor::RemoteLidar client{msensor::ServerConnection(address)};
 
   std::mutex m;
   std::condition_variable cv;
@@ -410,12 +555,12 @@ TEST(SensorsServerTest, ServesASingleSensor) {
     got_scan = true;
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
   {
     std::unique_lock lock(m);
     EXPECT_TRUE(cv.wait_for(lock, 5s, [&] { return got_scan; }));
   }
-  client.stop();
+  client.stopSampling();
   server.stop();
   lidar->stopSampling();
 }
@@ -485,35 +630,35 @@ void pushImuSequence(FeedSensor &feed, std::mutex &m,
 
 } // namespace
 
-// The client counts gaps in the sequence numbers of each stream and still
-// delivers every sample, in order.
-TEST(SensorsServerTest,
-     ClientCountsSequenceGapsPerStreamAndDeliversEverything) {
+// Each remote sensor counts the gaps in its sequence numbers and still delivers
+// every sample, in order.
+TEST(SensorsServerTest, RemoteSensorsCountTheirOwnGapsAndDeliverEverything) {
   const std::string address = "127.0.0.1:50082";
   auto feed = std::make_shared<FeedSensor>();
   msensor::SensorsServer server({.imu = feed, .lidar = feed},
                                 {.listen_address = address});
   server.start();
-  msensor::SensorsRemoteClient mutable_client(
-      address, {.scan_queue_size = 64, .imu_queue_size = 64});
-  const msensor::SensorsRemoteClient &client = mutable_client; // const getters
+  const msensor::ServerConnection connection(address);
+  msensor::RemoteLidar lidar(connection, 64);
+  msensor::RemoteImu imu(connection, 64);
 
   std::mutex m;
   std::condition_variable cv;
   std::vector<uint32_t> imus, scans;
-  mutable_client.setImuCallback([&](const msensor::IMUData &imu) {
+  imu.setImuCallback([&](const msensor::IMUData &sample) {
     std::lock_guard lock(m);
-    imus.push_back(imu.header.sequence_number);
+    imus.push_back(sample.header.sequence_number);
     cv.notify_all();
   });
-  mutable_client.setScanCallback([&](const msensor::Scan3DI &scan) {
+  lidar.setScanCallback([&](const msensor::Scan3DI &scan) {
     std::lock_guard lock(m);
     scans.push_back(scan.header.sequence_number);
     cv.notify_all();
   });
-  EXPECT_EQ(client.lostScans(), 0U);
-  EXPECT_EQ(client.lostImuSamples(), 0U);
-  mutable_client.start();
+  EXPECT_EQ(lidar.lost(), 0U);
+  EXPECT_EQ(imu.lost(), 0U);
+  lidar.startSampling();
+  imu.startSampling();
   for (int i = 0;
        i < 500 && !(feed->hasImuConsumer() && feed->hasScanConsumer()); ++i) {
     std::this_thread::sleep_for(10ms);
@@ -528,9 +673,7 @@ TEST(SensorsServerTest,
   const std::vector<uint32_t> sent{100, 103, 104, 0xFFFFFFFEU, 0xFFFFFFFFU, 0,
                                    3,   1,   5};
   for (size_t i = 0; i < sent.size(); ++i) {
-    msensor::IMUData imu{};
-    imu.header = {1'000'000'000ULL + sent[i], sent[i]};
-    feed->push(imu);
+    feed->push(makeImu(sent[i]));
     std::unique_lock lock(m);
     ASSERT_TRUE(cv.wait_for(lock, 5s, [&] { return imus.size() > i; }));
   }
@@ -543,14 +686,15 @@ TEST(SensorsServerTest,
     ASSERT_TRUE(cv.wait_for(lock, 5s, [&] { return scans.size() >= want; }));
   }
 
-  EXPECT_EQ(client.lostImuSamples(), 2U + 2U + 3U);
-  EXPECT_EQ(client.lostScans(), 3U);
+  EXPECT_EQ(imu.lost(), 2U + 2U + 3U);
+  EXPECT_EQ(lidar.lost(), 3U);
   {
     std::lock_guard lock(m);
     EXPECT_EQ(imus, sent); // counting changed nothing about delivery
     EXPECT_EQ(scans, (std::vector<uint32_t>{7, 8, 12}));
   }
-  mutable_client.stop();
+  lidar.stopSampling();
+  imu.stopSampling();
   server.stop();
 }
 
@@ -558,7 +702,7 @@ TEST(SensorsServerTest,
 // last number of the previous connection.
 TEST(SensorsServerTest, ReconnectStartsANewSequenceStream) {
   const std::string address = "127.0.0.1:50083";
-  msensor::SensorsRemoteClient client(address, {.imu_queue_size = 64});
+  msensor::RemoteImu client{msensor::ServerConnection(address), 64};
   std::mutex m;
   std::condition_variable cv;
   std::vector<uint32_t> imus;
@@ -567,8 +711,10 @@ TEST(SensorsServerTest, ReconnectStartsANewSequenceStream) {
     imus.push_back(imu.header.sequence_number);
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
 
+  // No ASSERT here: a server that is destroyed without stop() waits for its
+  // clients, and this one outlives it.
   const auto session = [&](std::initializer_list<uint32_t> numbers) {
     auto feed = std::make_shared<FeedSensor>();
     msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
@@ -577,22 +723,22 @@ TEST(SensorsServerTest, ReconnectStartsANewSequenceStream) {
     for (int i = 0; i < 600 && !feed->hasImuConsumer(); ++i) {
       std::this_thread::sleep_for(10ms);
     }
-    ASSERT_TRUE(feed->hasImuConsumer());
+    EXPECT_TRUE(feed->hasImuConsumer());
     pushImuSequence(*feed, m, cv, imus, numbers);
     server.stop();
   };
   session({10, 11, 12});
-  EXPECT_EQ(client.lostImuSamples(), 0U);
+  EXPECT_EQ(client.lost(), 0U);
   // Without a reset, 12 -> 500 would count 487 samples.
   session({500, 501, 503});
-  EXPECT_EQ(client.lostImuSamples(), 1U);
-  client.stop();
+  EXPECT_EQ(client.lost(), 1U);
+  client.stopSampling();
   EXPECT_EQ(imus, (std::vector<uint32_t>{10, 11, 12, 500, 501, 503}));
 }
 
 // linkUp() tells a connected but silent server (a paused playback) from a dead
 // one, and the sample ages tell silence from a stream that delivers.
-TEST(SensorsServerTest, ClientReportsLinkAndSampleAges) {
+TEST(SensorsServerTest, LinkAndSampleAgesTellWhatIsWrong) {
   const std::string address = "127.0.0.1:50085";
   const auto wait_for = [](auto &&condition, std::chrono::milliseconds limit) {
     for (auto waited = 0ms; waited < limit; waited += 10ms) {
@@ -604,58 +750,59 @@ TEST(SensorsServerTest, ClientReportsLinkAndSampleAges) {
     return condition();
   };
 
-  msensor::SensorsRemoteClient client(address, {.imu_queue_size = 64});
-  EXPECT_EQ(client.address(), address);
-  EXPECT_FALSE(client.linkUp());
-  EXPECT_FALSE(client.lastScanAge().has_value());
-  EXPECT_FALSE(client.lastImuAge().has_value());
+  const msensor::ServerConnection connection(address);
+  msensor::RemoteLidar lidar(connection);
+  msensor::RemoteImu imu(connection, 64);
+  EXPECT_EQ(connection.address(), address);
+  EXPECT_FALSE(connection.linkUp());
+  EXPECT_FALSE(lidar.lastSampleAge().has_value());
+  EXPECT_FALSE(imu.lastSampleAge().has_value());
 
   std::atomic<int> scans{0};
   std::atomic<int> imus{0};
-  client.setScanCallback([&](const msensor::Scan3DI &) { ++scans; });
-  client.setImuCallback([&](const msensor::IMUData &) { ++imus; });
-  client.start();
+  lidar.setScanCallback([&](const msensor::Scan3DI &) { ++scans; });
+  imu.setImuCallback([&](const msensor::IMUData &) { ++imus; });
+  lidar.startSampling();
+  imu.startSampling();
   // No server yet: still down, no samples.
   std::this_thread::sleep_for(200ms);
-  EXPECT_FALSE(client.linkUp());
+  EXPECT_FALSE(connection.linkUp());
 
   auto feed = std::make_shared<FeedSensor>();
-  {
+  { // No ASSERT here: a server that is destroyed without stop() waits for its
+    // clients, and these outlive it.
     msensor::SensorsServer server({.imu = feed, .lidar = feed},
                                   {.listen_address = address});
     server.start();
 
     // Connected, but the server sends nothing: link up, no ages.
-    ASSERT_TRUE(wait_for([&] { return client.linkUp(); }, 6000ms));
-    EXPECT_FALSE(client.lastScanAge().has_value());
-    EXPECT_FALSE(client.lastImuAge().has_value());
+    EXPECT_TRUE(wait_for([&] { return connection.linkUp(); }, 6000ms));
+    EXPECT_FALSE(lidar.lastSampleAge().has_value());
+    EXPECT_FALSE(imu.lastSampleAge().has_value());
 
-    ASSERT_TRUE(wait_for(
+    EXPECT_TRUE(wait_for(
         [&] { return feed->hasScanConsumer() && feed->hasImuConsumer(); },
         6000ms));
     feed->push(makeScan(0, 4));
-    msensor::IMUData imu{};
-    imu.header = {1'000'000'000ULL, 0};
-    feed->push(imu);
-    ASSERT_TRUE(wait_for([&] { return scans == 1 && imus == 1; }, 5000ms));
+    feed->push(makeImu(0));
+    EXPECT_TRUE(wait_for([&] { return scans == 1 && imus == 1; }, 5000ms));
 
-    ASSERT_TRUE(client.lastScanAge().has_value());
-    ASSERT_TRUE(client.lastImuAge().has_value());
-    EXPECT_LT(*client.lastScanAge(), 2000ms);
-    EXPECT_LT(*client.lastImuAge(), 2000ms);
+    EXPECT_LT(lidar.lastSampleAge().value_or(1h), 2000ms);
+    EXPECT_LT(imu.lastSampleAge().value_or(1h), 2000ms);
 
     // The ages grow while the server is silent.
     std::this_thread::sleep_for(300ms);
-    EXPECT_GE(*client.lastScanAge(), 250ms);
-    EXPECT_GE(*client.lastImuAge(), 250ms);
-    EXPECT_TRUE(client.linkUp());
+    EXPECT_GE(lidar.lastSampleAge().value_or(0ms), 250ms);
+    EXPECT_GE(imu.lastSampleAge().value_or(0ms), 250ms);
+    EXPECT_TRUE(connection.linkUp());
     server.stop();
   }
 
   // The server is gone: the link goes down; the last sample times stay.
-  EXPECT_TRUE(wait_for([&] { return !client.linkUp(); }, 6000ms));
-  EXPECT_TRUE(client.lastScanAge().has_value());
-  client.stop();
+  EXPECT_TRUE(wait_for([&] { return !connection.linkUp(); }, 6000ms));
+  EXPECT_TRUE(lidar.lastSampleAge().has_value());
+  lidar.stopSampling();
+  imu.stopSampling();
 }
 
 namespace {
@@ -698,16 +845,16 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
   server.start();
   driver->startSampling(); // paused until the client is there
 
-  msensor::RemoteCameraClient client(address, 8);
+  msensor::RemoteCamera client{msensor::ServerConnection(address), 8};
   std::mutex m;
   std::condition_variable cv;
-  std::vector<sensors::CameraStreamReply> got;
-  client.setFrameCallback([&](const sensors::CameraStreamReply &frame) {
+  std::vector<msensor::CameraFrame> got;
+  client.setFrameCallback([&](msensor::CameraFrame frame) {
     std::lock_guard lock(m);
-    got.push_back(frame);
+    got.push_back(std::move(frame));
     cv.notify_all();
   });
-  client.start();
+  client.startSampling();
   // Nothing tells when the server has subscribed the client: give the local
   // connection ample time before playing.
   std::this_thread::sleep_for(500ms);
@@ -716,19 +863,18 @@ TEST(SensorsServerTest, PlaybackServesTheRecordedFramesToACameraClient) {
     std::unique_lock lock(m);
     ASSERT_TRUE(cv.wait_for(lock, 10s, [&] { return got.size() >= 3; }));
   }
-  client.stop();
+  client.stopSampling();
   driver->stopSampling();
   server.stop();
 
   ASSERT_EQ(got.size(), 3U);
   for (uint32_t i = 0; i < 3; ++i) {
-    EXPECT_EQ(got[i].image_data(), "frame " + std::to_string(i));
-    EXPECT_EQ(got[i].header().timestamp(),
-              1'001'000'000ULL + i * 100'000'000ULL);
-    EXPECT_EQ(got[i].header().sequence_number(), i == 0 ? 0 : i + 1);
-    EXPECT_EQ(got[i].encoding(), sensors::CameraEncoding::MJPEG);
+    EXPECT_EQ(std::string(got[i].jpeg.begin(), got[i].jpeg.end()),
+              "frame " + std::to_string(i));
+    EXPECT_EQ(got[i].header.timestamp, 1'001'000'000ULL + i * 100'000'000ULL);
+    EXPECT_EQ(got[i].header.sequence_number, i == 0 ? 0 : i + 1);
   }
-  EXPECT_EQ(client.lostFrames(), 1U);
+  EXPECT_EQ(client.lost(), 1U);
   std::filesystem::remove(path);
 }
 
@@ -752,24 +898,246 @@ TEST(SensorsServerTest, PlaybackWithoutFramesHasNoCamera) {
   EXPECT_FALSE(reader->Read(&reply));
   EXPECT_EQ(reader->Finish().error_code(), grpc::StatusCode::UNAVAILABLE);
 
-  // The remote client says so once and keeps quiet; it stops promptly.
-  std::mutex m;
-  std::vector<std::string> warnings;
-  msensor::log::setSink([&](msensor::log::Level level, std::string_view text) {
-    if (level == msensor::log::Level::warn) {
-      std::lock_guard lock(m);
-      warnings.emplace_back(text);
-    }
-  });
-  {
-    msensor::RemoteCameraClient client(address);
-    client.start();
-    std::this_thread::sleep_for(2500ms);
-    client.stop();
-  }
-  msensor::log::setSink({});
-  ASSERT_EQ(warnings.size(), 1U);
-  EXPECT_NE(warnings[0].find("no camera"), std::string::npos);
+  // The remote camera says so once and keeps quiet.
+  const WarningLog log;
+  msensor::RemoteCamera client{msensor::ServerConnection(address)};
+  client.startSampling();
+  std::this_thread::sleep_for(2500ms);
+  client.stopSampling();
+  EXPECT_THAT(log.get(), testing::ElementsAre(testing::HasSubstr("no camera")));
   server.stop();
   std::filesystem::remove(path);
+}
+
+// Each sensor is started and stopped on its own. That matters for the camera,
+// which needs much bandwidth and keeps the server's camera running.
+TEST(SensorsServerTest, OnlyStartedSensorsStream) {
+  const std::string address = "127.0.0.1:50084";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed, .imu = feed, .lidar = feed},
+                                {.listen_address = address});
+  server.start();
+  const msensor::ServerConnection connection(address);
+  msensor::RemoteLidar lidar(connection);
+  msensor::RemoteImu imu(connection);
+  msensor::RemoteCamera camera(connection);
+
+  lidar.startSampling();
+  imu.startSampling();
+  EXPECT_TRUE(eventually(
+      [&] { return feed->hasScanConsumer() && feed->hasImuConsumer(); }));
+  std::this_thread::sleep_for(100ms);
+  EXPECT_FALSE(feed->hasFrameConsumer());
+  EXPECT_FALSE(camera.isOpened());
+
+  camera.startSampling();
+  lidar.stopSampling();
+  EXPECT_TRUE(eventually(
+      [&] { return feed->hasFrameConsumer() && !feed->hasScanConsumer(); }));
+  EXPECT_TRUE(camera.isOpened());
+
+  camera.release();
+  EXPECT_TRUE(eventually([&] { return !feed->hasFrameConsumer(); }));
+  EXPECT_FALSE(camera.isOpened());
+  EXPECT_TRUE(feed->hasImuConsumer());
+  imu.stopSampling();
+  server.stop();
+}
+
+// Sensors may share a connection, but neither a thread nor their flow control:
+// while the consumer of the frames is stuck, with far more of them on their way
+// than gRPC buffers, the other streams go on.
+TEST(SensorsServerTest, AStuckFrameConsumerDoesNotHoldUpTheOtherSensors) {
+  const std::string address = "127.0.0.1:50089";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.camera = feed, .imu = feed, .lidar = feed},
+                                {.listen_address = address});
+  server.start();
+  std::atomic<bool> stuck{true};
+  std::atomic<int> frames{0}, scans{0}, imus{0};
+  const msensor::ServerConnection connection(address);
+  msensor::RemoteLidar lidar(connection, 64);
+  msensor::RemoteImu imu(connection, 4000);
+  msensor::RemoteCamera camera(connection, 8);
+  camera.setFrameCallback([&](const msensor::CameraFrame &) {
+    ++frames;
+    stuck.wait(true);
+  });
+  lidar.setScanCallback([&](const msensor::Scan3DI &) { ++scans; });
+  imu.setImuCallback([&](const msensor::IMUData &) { ++imus; });
+  lidar.startSampling();
+  imu.startSampling();
+  camera.startSampling();
+  EXPECT_TRUE(eventually([&] {
+    return feed->hasFrameConsumer() && feed->hasScanConsumer() &&
+           feed->hasImuConsumer();
+  }));
+
+  for (uint32_t i = 0; i < 8; ++i) {
+    feed->push(makeFrame(i, 4 * 1024 * 1024));
+  }
+  EXPECT_TRUE(eventually([&] { return frames == 1; }));
+  std::this_thread::sleep_for(200ms); // until the frames back up
+  for (uint32_t i = 0; i < 200; ++i) {
+    feed->push(makeImu(i));
+    if (i % 20 == 0) {
+      feed->push(makeScan(i / 20, 9600));
+    }
+  }
+  EXPECT_TRUE(eventually([&] { return imus == 200 && scans == 10; }));
+  EXPECT_EQ(frames, 1);
+
+  stuck = false; // before stopSampling(), which waits for the callback
+  stuck.notify_all();
+  lidar.stopSampling();
+  imu.stopSampling();
+  camera.stopSampling();
+  server.stop();
+}
+
+// Starting a started sensor changes nothing, and a stopped one starts again.
+TEST(SensorsServerTest, ARemoteSensorCanBeRestarted) {
+  const std::string address = "127.0.0.1:50090";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
+  server.start();
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<uint32_t> imus;
+  msensor::RemoteImu client{msensor::ServerConnection(address), 64};
+  client.setImuCallback([&](const msensor::IMUData &imu) {
+    std::lock_guard lock(m);
+    imus.push_back(imu.header.sequence_number);
+    cv.notify_all();
+  });
+  client.stopSampling(); // not started: no-op
+  client.startSampling();
+  client.startSampling();
+  ASSERT_TRUE(eventually([&] { return feed->hasImuConsumer(); }));
+  pushImuSequence(*feed, m, cv, imus, {0, 1, 2});
+
+  client.stopSampling();
+  ASSERT_TRUE(eventually([&] { return !feed->hasImuConsumer(); }));
+  client.startSampling();
+  ASSERT_TRUE(eventually([&] { return feed->hasImuConsumer(); }));
+  pushImuSequence(*feed, m, cv, imus, {10, 11});
+  client.stopSampling();
+  server.stop();
+  EXPECT_EQ(imus, (std::vector<uint32_t>{0, 1, 2, 10, 11}));
+  EXPECT_EQ(client.lost(), 0U); // a restart is a new stream
+}
+
+// A remote sensor is a driver like any other, so another server can serve it.
+TEST(SensorsServerTest, ARemoteSensorCanBeRelayed) {
+  const std::string source_address = "127.0.0.1:50092";
+  const std::string relay_address = "127.0.0.1:50093";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer source({.camera = feed},
+                                {.listen_address = source_address});
+  source.start();
+  auto remote = std::make_shared<msensor::RemoteCamera>(
+      msensor::ServerConnection(source_address));
+  msensor::SensorsServer relay({.camera = remote},
+                               {.listen_address = relay_address});
+  relay.start();
+  remote->startSampling();
+
+  std::mutex m;
+  std::vector<msensor::CameraFrame> received;
+  msensor::RemoteCamera viewer{msensor::ServerConnection(relay_address)};
+  viewer.setFrameCallback([&](msensor::CameraFrame frame) {
+    std::lock_guard lock(m);
+    received.push_back(std::move(frame));
+  });
+  viewer.startSampling();
+  const auto sent = makeFrame(7, 1000);
+  EXPECT_TRUE(eventually([&] { // the first ones may find no viewer yet
+    feed->push(sent);
+    std::lock_guard lock(m);
+    return !received.empty();
+  }));
+  viewer.stopSampling();
+  relay.stop();
+  remote->stopSampling();
+  source.stop();
+  ASSERT_FALSE(received.empty());
+  EXPECT_EQ(received[0].header.timestamp, sent.header.timestamp);
+  EXPECT_EQ(received[0].header.sequence_number, sent.header.sequence_number);
+  EXPECT_EQ(received[0].jpeg, sent.jpeg);
+}
+
+namespace {
+
+/// Notes the connections that calls come from, and ends every call.
+class PeerLog {
+public:
+  grpc::Status note(const grpc::ServerContext &context) {
+    std::lock_guard lock(m_);
+    peers_.insert(context.peer());
+    return grpc::Status::OK;
+  }
+  std::set<std::string> get() const {
+    std::lock_guard lock(m_);
+    return peers_;
+  }
+
+private:
+  mutable std::mutex m_;
+  std::set<std::string> peers_;
+};
+
+struct LidarPeers : sensors::LidarService::Service {
+  grpc::Status
+  getLidarScan(grpc::ServerContext *context,
+               const sensors::LidarStreamRequest *,
+               grpc::ServerWriter<sensors::PointCloud3> *) override {
+    return peers.note(*context);
+  }
+  PeerLog peers;
+};
+
+struct CameraPeers : sensors::CameraService::Service {
+  grpc::Status
+  getCameraFrame(grpc::ServerContext *context,
+                 const sensors::CameraStreamRequest *,
+                 grpc::ServerWriter<sensors::CameraStreamReply> *) override {
+    return peers.note(*context);
+  }
+  PeerLog peers;
+};
+
+} // namespace
+
+// Sensors made with the same ServerConnection share it. Another one to the same
+// server is another connection, so a consumer can keep a sensor apart.
+TEST(SensorsServerTest, SensorsShareOnlyTheConnectionTheyAreGiven) {
+  const std::string address = "127.0.0.1:50091";
+  LidarPeers lidar_service;
+  CameraPeers camera_service;
+  grpc::ServerBuilder builder;
+  builder.AddListeningPort(address, grpc::InsecureServerCredentials());
+  builder.RegisterService(&lidar_service);
+  builder.RegisterService(&camera_service);
+  const auto server = builder.BuildAndStart();
+  ASSERT_NE(server, nullptr);
+  const auto lidar_peers = [&] { return lidar_service.peers.get(); };
+  const auto camera_peers = [&] { return camera_service.peers.get(); };
+
+  const msensor::ServerConnection shared(address);
+  msensor::RemoteLidar lidar(shared);
+  msensor::RemoteCamera camera(shared);
+  lidar.startSampling();
+  camera.startSampling();
+  EXPECT_TRUE(eventually(
+      [&] { return !lidar_peers().empty() && !camera_peers().empty(); }));
+  EXPECT_EQ(lidar_peers(), camera_peers());
+
+  msensor::RemoteCamera apart{msensor::ServerConnection(address)};
+  apart.startSampling();
+  EXPECT_TRUE(eventually([&] { return camera_peers().size() == 2; }));
+  EXPECT_EQ(lidar_peers().size(), 1U);
+  lidar.stopSampling();
+  camera.stopSampling();
+  apart.stopSampling();
+  server->Shutdown();
 }

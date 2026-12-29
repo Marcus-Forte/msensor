@@ -14,11 +14,10 @@ SensorsServer::SensorsServer(Sensors sensors, ServerOptions options)
                     std::make_shared<SensorBus>(std::move(sensors))) {}
 
 SensorsServer::SensorsServer(ServerOptions options,
-                             std::shared_ptr<SensorBus> bus)
-    : bus_(bus ? std::move(bus) : std::make_shared<SensorBus>(Sensors{})),
-      lidar_service_(bus_, options.max_clients_per_stream),
-      imu_service_(bus_, options.max_clients_per_stream),
-      camera_service_(bus_, options.max_clients_per_stream),
+                             const std::shared_ptr<SensorBus> &bus)
+    : lidar_service_(bus, options.max_clients_per_stream),
+      imu_service_(bus, options.max_clients_per_stream),
+      camera_service_(bus, options.max_clients_per_stream),
       listen_address_(std::move(options.listen_address)) {}
 
 void SensorsServer::start() {

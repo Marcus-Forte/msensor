@@ -1,4 +1,4 @@
-// Tests of SequenceGapCounter, the loss bookkeeping of SensorsRemoteClient.
+// Tests of SequenceGapCounter, the loss bookkeeping of the remote sensors.
 
 #include "sequence_gap_counter.hh"
 

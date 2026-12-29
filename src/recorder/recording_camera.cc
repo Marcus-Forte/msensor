@@ -1,7 +1,7 @@
 #include "msensor/recorder/recording_camera.hh"
+#include "msensor/conversions/camera_conversions.hh"
 
 #include <stdexcept>
-#include <string>
 #include <utility>
 
 namespace msensor {
@@ -20,15 +20,14 @@ void RecordingCamera::setFrameCallback(FrameCallback callback) {
     driver_->setRecordedFrameCallback({});
     return;
   }
-  driver_->setRecordedFrameCallback([callback = std::move(callback)](
-                                        sensors::CameraStreamReply reply) {
-    const std::string &bytes = reply.image_data();
-    if (reply.encoding() != sensors::CameraEncoding::MJPEG || bytes.empty()) {
-      return;
-    }
-    callback({{reply.header().timestamp(), reply.header().sequence_number()},
-              {bytes.begin(), bytes.end()}});
-  });
+  driver_->setRecordedFrameCallback(
+      [callback =
+           std::move(callback)](const sensors::CameraStreamReply &reply) {
+        CameraFrame frame = fromProtobuf(reply);
+        if (!frame.jpeg.empty()) {
+          callback(std::move(frame));
+        }
+      });
 }
 
 void RecordingCamera::release() { driver_->setRecordedFrameCallback({}); }

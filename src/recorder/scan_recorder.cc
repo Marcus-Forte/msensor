@@ -1,4 +1,5 @@
 #include "msensor/recorder/scan_recorder.hh"
+#include "msensor/conversions/camera_conversions.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/timing/timing.hh"
 #include "recording.pb.h"
@@ -41,6 +42,15 @@ void ScanRecorder::record(const IMUData &imu) {
   }
   toProtobuf(imu, *imu_entry_->mutable_imu());
   append(*imu_entry_);
+}
+
+void ScanRecorder::record(const CameraFrame &frame) {
+  std::lock_guard lock(mutex_);
+  if (!has_started_) {
+    return;
+  }
+  toProtobuf(frame, *camera_entry_->mutable_camera());
+  append(*camera_entry_);
 }
 
 void ScanRecorder::record(const sensors::CameraStreamReply &frame) {

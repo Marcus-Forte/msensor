@@ -1,25 +1,20 @@
 #include "msensor/conversions/camera_conversions.hh"
 
 #include <cstddef>
-#include <cstdint>
-#include <span>
+#include <string>
 
 namespace msensor {
 
-namespace {
-
-/// Reads the image size from the first start-of-frame marker of a JPEG.
-/// Returns false if the stream is not a JPEG or ends before a SOF segment.
-bool readJpegSize(std::span<const std::uint8_t> data, uint32_t &width,
-                  uint32_t &height) {
+// The size is in the first start-of-frame (SOF) segment.
+ImageSize jpegSize(std::span<const std::uint8_t> data) {
   const size_t size = data.size();
   if (size < 4 || data[0] != 0xFF || data[1] != 0xD8) {
-    return false;
+    return {};
   }
   size_t pos = 2;
   while (pos + 4 <= size) {
     if (data[pos] != 0xFF) {
-      return false; // not at a marker
+      return {}; // not at a marker
     }
     const std::uint8_t marker = data[pos + 1];
     if (marker == 0xFF) { // fill byte
@@ -31,29 +26,26 @@ bool readJpegSize(std::span<const std::uint8_t> data, uint32_t &width,
       continue;
     }
     if (marker == 0xD9 || marker == 0xDA) {
-      return false; // EOI / start of scan reached without a SOF
+      return {}; // EOI / start of scan reached without a SOF
     }
     const size_t length = (size_t{data[pos + 2]} << 8) | data[pos + 3];
     if (length < 2) {
-      return false;
+      return {};
     }
     const bool is_sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 &&
                         marker != 0xC8 && marker != 0xCC;
     if (is_sof) {
       // length(2) precision(1) height(2) width(2)
       if (length < 7 || pos + 9 > size) {
-        return false;
+        return {};
       }
-      height = (uint32_t{data[pos + 5]} << 8) | data[pos + 6];
-      width = (uint32_t{data[pos + 7]} << 8) | data[pos + 8];
-      return true;
+      return {.width = (uint32_t{data[pos + 7]} << 8) | data[pos + 8],
+              .height = (uint32_t{data[pos + 5]} << 8) | data[pos + 6]};
     }
     pos += 2 + length;
   }
-  return false;
+  return {};
 }
-
-} // namespace
 
 void toProtobuf(const CameraFrame &frame, sensors::CameraStreamReply &reply) {
   reply.Clear();
@@ -64,14 +56,23 @@ void toProtobuf(const CameraFrame &frame, sensors::CameraStreamReply &reply) {
     reply.set_encoding(sensors::CameraEncoding::UNKNOWN);
     return;
   }
-  uint32_t width = 0;
-  uint32_t height = 0;
-  if (readJpegSize(frame.jpeg, width, height)) {
-    reply.set_width(width);
-    reply.set_height(height);
-  }
+  const ImageSize size = jpegSize(frame.jpeg);
+  reply.set_width(size.width);
+  reply.set_height(size.height);
   reply.set_encoding(sensors::CameraEncoding::MJPEG);
   reply.set_image_data(frame.jpeg.data(), frame.jpeg.size());
+}
+
+CameraFrame fromProtobuf(const sensors::CameraStreamReply &reply) {
+  CameraFrame frame{
+      .header = {.timestamp = reply.header().timestamp(),
+                 .sequence_number = reply.header().sequence_number()},
+      .jpeg = {}};
+  if (reply.encoding() == sensors::CameraEncoding::MJPEG) {
+    const std::string &image = reply.image_data();
+    frame.jpeg.assign(image.begin(), image.end());
+  }
+  return frame;
 }
 
 } // namespace msensor

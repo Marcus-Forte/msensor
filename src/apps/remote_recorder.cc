@@ -9,8 +9,7 @@
 
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
-#include "remote_camera_client.hh"
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 
 namespace {
 constexpr auto kIdleSleep = std::chrono::milliseconds(100);
@@ -84,10 +83,9 @@ int main(int argc, char **argv) {
 
   const auto file = std::make_shared<msensor::File>();
   msensor::ScanRecorder recorder(file);
-  std::atomic<bool> lidar_flow{false};
-  std::atomic<bool> imu_flow{false};
-  std::atomic<std::size_t> lidar_entries_saved{0};
-  std::atomic<std::size_t> imu_entries_saved{0};
+  std::atomic<std::size_t> scans_saved{0};
+  std::atomic<std::size_t> imu_samples_saved{0};
+  std::atomic<std::size_t> frames_saved{0};
 
   if (!output.empty()) {
     if (!output.ends_with(".pbscan")) {
@@ -99,70 +97,53 @@ int main(int argc, char **argv) {
   }
 
   // A recorder wants every sample, so it asks for the server's largest queues
-  // (kLidarQueueLimits and kImuQueueLimits in grpc/sensor_stream.hh): slack for
-  // a slow disk or network of about 3 s of Mid360 scans (10 MB) at 21 Hz and
-  // 20 s of IMU samples at 200 Hz.
-  msensor::SensorsRemoteClient client(
-      address, {.scan_queue_size = 64, .imu_queue_size = 4000});
-  client.init();
+  // (kLidarQueueLimits, kImuQueueLimits and kCameraQueueLimits in
+  // grpc/sensor_stream.hh): slack for a slow disk or network of about 3 s of
+  // Mid360 scans (10 MB) at 21 Hz and 20 s of IMU samples at 200 Hz.
+  const msensor::ServerConnection server(address);
+  msensor::RemoteLidar lidar(server, 64);
+  msensor::RemoteImu imu(server, 4000);
+  msensor::RemoteCamera camera(server, 8);
   std::cout << "Connecting to " << address << "..." << std::endl;
 
   // The callbacks run on the reader threads; the recorder is thread-safe.
-  client.setScanCallback([&](const msensor::Scan3DI &scan) {
-    recorder.record(scan);
-    ++lidar_entries_saved;
-    if (!lidar_flow.exchange(true)) {
-      std::cout << "Connected to " << address << "; Receiving LiDAR data"
-                << std::endl;
-    }
-  });
-  client.setImuCallback([&](const msensor::IMUData &imu) {
-    recorder.record(imu);
-    ++imu_entries_saved;
-    if (!imu_flow.exchange(true)) {
-      std::cout << "Connected to " << address << "; Receiving IMU data"
-                << std::endl;
-    }
-  });
-  client.start();
-
-  std::atomic<bool> camera_flow{false};
-  std::atomic<std::size_t> camera_entries_saved{0};
-  std::unique_ptr<msensor::RemoteCameraClient> camera;
-  if (record_camera) {
-    // The server's largest camera queue: slack for a slow disk.
-    camera = std::make_unique<msensor::RemoteCameraClient>(address, 8);
-    camera->setFrameCallback([&](const sensors::CameraStreamReply &frame) {
-      recorder.record(frame);
-      ++camera_entries_saved;
-      if (!camera_flow.exchange(true)) {
-        std::cout << "Connected to " << address << "; Receiving camera frames"
+  const auto save = [&](std::atomic<std::size_t> &saved, const char *what) {
+    return [&, what](const auto &sample) {
+      recorder.record(sample);
+      if (saved++ == 0) {
+        std::cout << "Connected to " << address << "; Receiving " << what
                   << std::endl;
       }
-    });
-    camera->start();
+    };
+  };
+  lidar.setScanCallback(save(scans_saved, "LiDAR data"));
+  imu.setImuCallback(save(imu_samples_saved, "IMU data"));
+  camera.setFrameCallback(save(frames_saved, "camera frames"));
+  lidar.startSampling();
+  imu.startSampling();
+  if (record_camera) {
+    camera.startSampling();
   }
 
   while (!g_should_stop.load()) {
     std::this_thread::sleep_for(kIdleSleep);
   }
 
-  client.stop();
-  if (camera) {
-    camera->stop();
-  }
+  lidar.stopSampling();
+  imu.stopSampling();
+  camera.stopSampling();
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
-  std::cout << "Saved entries - LiDAR: " << lidar_entries_saved
-            << ", IMU: " << imu_entries_saved;
-  if (camera) {
-    std::cout << ", Camera: " << camera_entries_saved;
+  std::cout << "Saved entries - LiDAR: " << scans_saved
+            << ", IMU: " << imu_samples_saved;
+  if (record_camera) {
+    std::cout << ", Camera: " << frames_saved;
   }
   std::cout << std::endl;
-  std::cout << "Lost entries - LiDAR: " << client.lostScans()
-            << ", IMU: " << client.lostImuSamples();
-  if (camera) {
-    std::cout << ", Camera: " << camera->lostFrames();
+  std::cout << "Lost entries - LiDAR: " << lidar.lost()
+            << ", IMU: " << imu.lost();
+  if (record_camera) {
+    std::cout << ", Camera: " << camera.lost();
   }
   std::cout << std::endl;
   return 0;

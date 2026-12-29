@@ -225,3 +225,30 @@ TEST(CameraConversion, FrameWithoutBytesSendsNoStaleImage) {
   EXPECT_EQ(reply.width(), 0U);
   EXPECT_EQ(reply.header().sequence_number(), 9U);
 }
+
+TEST(CameraConversion, RoundTripIsExact) {
+  const auto frame = jpegFrame(jpegHeader(640, 480), 3);
+  sensors::CameraStreamReply reply;
+  msensor::toProtobuf(frame, reply);
+  const msensor::CameraFrame back = msensor::fromProtobuf(reply);
+  EXPECT_EQ(back.header.timestamp, frame.header.timestamp);
+  EXPECT_EQ(back.header.sequence_number, frame.header.sequence_number);
+  EXPECT_EQ(back.jpeg, frame.jpeg);
+}
+
+TEST(CameraConversion, AnImageThatIsNotMjpegGivesAFrameWithoutBytes) {
+  sensors::CameraStreamReply reply;
+  msensor::toProtobuf(jpegFrame(jpegHeader(640, 480), 3), reply);
+  reply.set_encoding(sensors::CameraEncoding::RGB8);
+  const msensor::CameraFrame frame = msensor::fromProtobuf(reply);
+  EXPECT_EQ(frame.header.sequence_number, 3U);
+  EXPECT_TRUE(frame.jpeg.empty());
+}
+
+TEST(CameraConversion, JpegSizeIsZeroForAnythingElse) {
+  const msensor::ImageSize size = msensor::jpegSize(jpegHeader(1536, 864));
+  EXPECT_EQ(size.width, 1536U);
+  EXPECT_EQ(size.height, 864U);
+  EXPECT_EQ(msensor::jpegSize({}).width, 0U);
+  EXPECT_EQ(msensor::jpegSize({}).height, 0U);
+}

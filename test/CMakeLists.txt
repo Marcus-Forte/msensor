@@ -26,6 +26,10 @@ add_executable(test_sequence_gap_counter src/test_sequence_gap_counter.cc)
 target_link_libraries(test_sequence_gap_counter msensor::client gtest_main gtest)
 gtest_discover_tests(test_sequence_gap_counter)
 
+add_executable(test_remote_stream src/test_remote_stream.cc)
+target_link_libraries(test_remote_stream msensor::client gtest_main gtest)
+gtest_discover_tests(test_remote_stream)
+
 add_executable(test_recording_driver src/test_recording_driver.cc)
 target_link_libraries(test_recording_driver msensor::scan_recorder msensor::file gtest_main gtest)
 gtest_discover_tests(test_recording_driver)

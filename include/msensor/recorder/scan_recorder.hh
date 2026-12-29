@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "msensor/interface/ICamera.hh"
 #include "msensor/interface/IFile.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
@@ -68,6 +69,7 @@ public:
    * recording has started.
    *
    */
+  void record(const CameraFrame &frame);
   void record(const sensors::CameraStreamReply &frame);
 
   /**
