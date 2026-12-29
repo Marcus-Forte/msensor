@@ -539,6 +539,46 @@ TEST(SensorsServerTest, StartThrowsWhenTheAddressCannotBeBound) {
   server.stop(); // still safe
 }
 
+// Another start() would replace the running server and wait for its clients.
+TEST(SensorsServerTest, StartThrowsWhileTheServerIsRunning) {
+  const std::string address = "127.0.0.1:50095";
+  auto feed = std::make_shared<FeedSensor>();
+  msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
+  server.start();
+  auto stub = sensors::ImuService::NewStub(
+      grpc::CreateChannel(address, grpc::InsecureChannelCredentials()));
+  grpc::ClientContext context;
+  // Ends the stream, so a start() that waits for it returns and this test fails
+  // instead of hanging.
+  context.set_deadline(std::chrono::system_clock::now() + 5s);
+  auto stream = stub->getImuData(&context, {});
+  EXPECT_TRUE(eventually([&] { return feed->hasImuConsumer(); }));
+
+  EXPECT_THROW(server.start(), std::runtime_error);
+  feed->push(makeImu(7));
+  sensors::IMUData sample;
+  EXPECT_TRUE(stream->Read(&sample)); // the client is still served
+  EXPECT_EQ(sample.header().sequence_number(), 7U);
+  context.TryCancel();
+  stream->Finish();
+  server.stop();
+}
+
+TEST(SensorsServerTest, AStoppedServerCanBeStartedAgain) {
+  const std::string address = "127.0.0.1:50096";
+  auto imu = std::make_shared<msensor::SimImu>();
+  imu->startSampling();
+  msensor::SensorsServer server({.imu = imu}, {.listen_address = address});
+  server.start();
+  server.stop();
+  server.start();
+  msensor::RemoteImu client{msensor::ServerConnection(address)};
+  client.startSampling();
+  EXPECT_TRUE(eventually([&] { return client.lastSampleAge().has_value(); }));
+  client.stopSampling();
+  server.stop();
+}
+
 // The stream of a client does not end by itself, so a server that is destroyed
 // without stop() has to end it.
 TEST(SensorsServerTest, DestructorDoesNotWaitForStreamingClients) {

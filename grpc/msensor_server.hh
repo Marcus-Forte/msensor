@@ -3,6 +3,7 @@
 #include <grpcpp/grpcpp.h>
 #include <grpcpp/server_builder.h>
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -41,7 +42,8 @@ public:
   ~SensorsServer();
 
   /// Build the server and start listening. Throws std::runtime_error if the
-  /// server cannot be started (e.g. the address cannot be bound).
+  /// server is already running or cannot be started (e.g. the address cannot be
+  /// bound).
   void start();
   /// Block the calling thread until the server is shut down by stop().
   void wait();
@@ -54,7 +56,8 @@ private:
   ImuServiceImpl imu_service_;
   CameraServiceImpl camera_service_;
   std::string listen_address_;
-  std::unique_ptr<grpc::Server> server_;
+  std::unique_ptr<grpc::Server> server_; // stays after stop(), for wait()
+  std::atomic<bool> running_{false};
 };
 
 } // namespace msensor

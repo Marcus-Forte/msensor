@@ -23,6 +23,11 @@ SensorsServer::SensorsServer(ServerOptions options,
 SensorsServer::~SensorsServer() { stop(); }
 
 void SensorsServer::start() {
+  // Replacing a running server would destroy it and wait for its clients.
+  if (running_) {
+    throw std::runtime_error("The gRPC server on " + listen_address_ +
+                             " is already running");
+  }
 
   grpc::ServerBuilder builder;
   builder.AddListeningPort(listen_address_,
@@ -36,6 +41,7 @@ void SensorsServer::start() {
     throw std::runtime_error("Unable to start gRPC server on " +
                              listen_address_);
   }
+  running_ = true;
   log::info("Listening on {}...", listen_address_);
 }
 
@@ -47,6 +53,9 @@ void SensorsServer::wait() {
 
 void SensorsServer::stop() {
   if (server_) {
+    // First, because a thread that was in wait() may destroy this object once
+    // the server is shut down.
+    running_ = false;
     // Give in-flight streams a moment to finish so a client sees a clean
     // end-of-stream instead of a dropped connection.
     server_->Shutdown(std::chrono::system_clock::now() +
