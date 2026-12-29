@@ -9,7 +9,7 @@
 
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 
 namespace {
 constexpr auto kIdleSleep = std::chrono::milliseconds(100);
@@ -100,10 +100,10 @@ int main(int argc, char **argv) {
   // (kLidarQueueLimits, kImuQueueLimits and kCameraQueueLimits in
   // grpc/sensor_stream.hh): slack for a slow disk or network of about 3 s of
   // Mid360 scans (10 MB) at 21 Hz and 20 s of IMU samples at 200 Hz.
-  msensor::SensorsRemoteClient client(address, {.scan_queue_size = 64,
-                                                .imu_queue_size = 4000,
-                                                .frame_queue_size = 8,
-                                                .camera = record_camera});
+  const msensor::ServerConnection server(address);
+  msensor::RemoteLidar lidar(server, 64);
+  msensor::RemoteImu imu(server, 4000);
+  msensor::RemoteCamera camera(server, 8);
   std::cout << "Connecting to " << address << "..." << std::endl;
 
   // The callbacks run on the reader threads; the recorder is thread-safe.
@@ -116,18 +116,22 @@ int main(int argc, char **argv) {
       }
     };
   };
-  client.setScanCallback(save(scans_saved, "LiDAR data"));
-  client.setImuCallback(save(imu_samples_saved, "IMU data"));
+  lidar.setScanCallback(save(scans_saved, "LiDAR data"));
+  imu.setImuCallback(save(imu_samples_saved, "IMU data"));
+  camera.setFrameCallback(save(frames_saved, "camera frames"));
+  lidar.startSampling();
+  imu.startSampling();
   if (record_camera) {
-    client.setFrameCallback(save(frames_saved, "camera frames"));
+    camera.startSampling();
   }
-  client.start();
 
   while (!g_should_stop.load()) {
     std::this_thread::sleep_for(kIdleSleep);
   }
 
-  client.stop();
+  lidar.stopSampling();
+  imu.stopSampling();
+  camera.stopSampling();
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
   std::cout << "Saved entries - LiDAR: " << scans_saved
@@ -136,10 +140,10 @@ int main(int argc, char **argv) {
     std::cout << ", Camera: " << frames_saved;
   }
   std::cout << std::endl;
-  std::cout << "Lost entries - LiDAR: " << client.lostScans()
-            << ", IMU: " << client.lostImuSamples();
+  std::cout << "Lost entries - LiDAR: " << lidar.lost()
+            << ", IMU: " << imu.lost();
   if (record_camera) {
-    std::cout << ", Camera: " << client.lostFrames();
+    std::cout << ", Camera: " << camera.lost();
   }
   std::cout << std::endl;
   return 0;

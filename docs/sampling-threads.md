@@ -11,7 +11,7 @@ performing acquisition depends on the driver:
 | `SimLidar`, `SimImu`, `SimCamera` | Each simulator starts its own `SamplingThread` (`std::jthread`) in `startSampling()` and emits generated data from it. |
 | `Mid360` | Starts the Livox SDK with `LivoxLidarSdkStart()` and receives data through SDK callbacks; msensor does not create a sampling `std::jthread` for it. |
 | `RecordingSensorDriver` | Own `std::jthread`, started by `startSampling()`; parses the recording, paces entries by their timestamps and emits them. |
-| `SensorsRemoteClient` | One `std::jthread` per gRPC stream (LiDAR, IMU, camera), started by `start()`; each converts received messages, counts gaps in their sequence numbers and emits them, so a slow callback holds up only its own stream. The streams to open and the queue depths to request come from `RemoteClientOptions`. |
+| `RemoteLidar`, `RemoteImu`, `RemoteCamera` | Own `std::jthread`, started by `startSampling()`; reads the gRPC stream, converts the messages, counts gaps in their sequence numbers and emits them, so a slow callback holds up only its own sensor. |
 
 `RPLidar`, `ICM20948`, `OpenCvCamera`, `SimLidar`, `SimImu` and `SimCamera`
 do not manage their thread themselves: each owns a `msensor::SamplingThread`

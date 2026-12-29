@@ -1,6 +1,7 @@
 # Receives the streams of a msensor server.
 add_library(msensor_client
-sensors_remote_client.cc)
+remote_sensors.cc
+server_connection.cc)
 add_library(msensor::client ALIAS msensor_client)
 target_link_libraries(msensor_client PUBLIC
   msensor::interface msensor::sensors_grpc PRIVATE msensor::conversions)

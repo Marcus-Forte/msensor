@@ -1,7 +1,7 @@
 #pragma once
 
-// Private to SensorsRemoteClient: the reader of one server stream, with its
-// reconnects and its loss bookkeeping.
+// Private to RemoteSensor (remote_sensors.hh): the reader of one server stream,
+// with its reconnects and its loss bookkeeping.
 
 #include <grpcpp/client_context.h>
 #include <grpcpp/support/status.h>
@@ -114,6 +114,9 @@ public:
   void stop() {
     reader_ = std::jthread(); // the old one is asked to stop and joined
   }
+
+  /// Whether it is started. Not thread-safe with start() and stop().
+  bool started() const noexcept { return reader_.joinable(); }
 
   /// Samples missing from the stream since construction.
   uint64_t lost() const noexcept {

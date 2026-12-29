@@ -21,7 +21,7 @@ flowchart TB
         bus -.->|Subscription| local["Other consumers<br/>in the same process"]
     end
 
-    server ==>|gRPC| remote["SensorsRemoteClient<br/>ILidar, IImu, ICamera"]
+    server ==>|gRPC| remote["RemoteLidar, RemoteImu, RemoteCamera<br/>ILidar, IImu, ICamera"]
     server ==>|gRPC| viewer["Python viewer"]
     remote --> app["C++ application"]
     remote --> recorder["remote_recorder"]
@@ -84,9 +84,9 @@ classDiagram
     IImu <|.. SimImu
     ICamera <|.. SimCamera
 
-    ILidar <|.. SensorsRemoteClient
-    IImu <|.. SensorsRemoteClient
-    ICamera <|.. SensorsRemoteClient
+    ILidar <|.. RemoteLidar
+    IImu <|.. RemoteImu
+    ICamera <|.. RemoteCamera
 
     ILidar <|.. RecordingSensorDriver
     IImu <|.. RecordingSensorDriver
@@ -96,7 +96,7 @@ classDiagram
 
 - `makeSensors()` builds the hardware drivers and simulators from a config. `makeMid360()` builds only the Mid360, for a project that uses it in-process.
 - `ICamera` delivers JPEG, encoded once on the driver's thread, so nothing behind it needs an image library. Only `src/camera/` uses OpenCV.
-- `SensorsRemoteClient` is all three interfaces for a remote server. `start()` opens the streams its options select; the camera is opt-in, because it needs far more bandwidth and keeps the server's camera running. The streams of a client share one connection, which no other client uses; a consumer that wants a connection of its own has a client of its own.
+- `RemoteLidar`, `RemoteImu` and `RemoteCamera` are the sensors of a server. Each is one stream with its own reader thread and knows nothing of the others; what they share is the `RemoteSensor` template (`grpc/remote_sensors.hh`). They are made with a `ServerConnection`: sensors with the same one share it, a sensor with its own is kept apart.
 
 ## Path of a sample
 
@@ -145,7 +145,7 @@ A client asks for its queue depth with `max_queued_samples`. When the queue is f
 
 A request of 0 gives the stream's default, and a request above its cap gives the cap; [sampling-threads.md](sampling-threads.md) lists both. LiDAR and camera default to 1, "latest wins", which suits scans and frames. A consumer that integrates every IMU sample wants a deep queue. `remote_recorder` asks for the caps, which bridge a stall of about 3 s of Mid360 scans and 20 s of IMU samples.
 
-A loss shows as a jump in `header.sequence_number`. `SensorsRemoteClient` counts these jumps per stream:
+A loss shows as a jump in `header.sequence_number`. A remote sensor counts these jumps:
 
 - A step of `n > 1` is `n - 1` lost samples, modulo 2^32.
 - A step back is a restart (a rewound playback, a restarted server), not a loss.
@@ -157,7 +157,7 @@ Counting only observes: every received sample still reaches the callback, in ord
 
 ```mermaid
 flowchart LR
-    client["SensorsRemoteClient"] --> rec["ScanRecorder"]
+    client["RemoteLidar, RemoteImu,<br/>RemoteCamera"] --> rec["ScanRecorder"]
     rec --> file[("run.pbscan")]
     file --> player["ScanPlayer"]
     player --> driver["RecordingSensorDriver<br/>ILidar, IImu"]
@@ -169,6 +169,22 @@ flowchart LR
 A `.pbscan` file is a sequence of entries. Each is a native-endian `uint64` byte count and a serialized `sensors::RecordingEntry` (`proto/recording.proto`): a scan, an IMU sample or a camera frame as it was streamed. Readers skip the kinds they do not know, so new kinds can be added. `ScanRecorder` flushes after every entry, so a killed recorder loses at most the last one.
 
 `RecordingSensorDriver` paces the playback by the LiDAR and IMU stamps. A frame keeps its distance from the frame before it, but stays between the scans and IMU samples around it in the file, because the camera may be on another clock. Frames without a scan or IMU sample before them are paced by their own stamps.
+
+## Adding a sensor
+
+| What it needs | Where |
+| --- | --- |
+| A sample type with a `header`, an interface, a field in `Sensors` | `include/msensor/interface/` |
+| A message, a request with `max_queued_samples`, a service with one streaming RPC | `proto/` |
+| `toProtobuf()` and `fromProtobuf()` | `include/msensor/conversions/`, `src/conversions/` |
+| A driver, its config and its construction | `src/<sensor>/`, `src/config/`, `src/factory/` |
+| A topic | `include/msensor/bus/sensor_bus.hh` |
+| A service over `SensorStream`, registered in `SensorsServer` | `grpc/sensor_services.*`, `grpc/msensor_server.*` |
+| A remote sensor over `RemoteSensor` | `grpc/remote_sensors.*` |
+| To record it: a new entry kind, which older readers skip | `proto/recording.proto`, `src/recorder/`, `src/apps/remote_recorder.cc` |
+| For Python: regenerated bindings | `client/proto_gen/` |
+
+The two templates do the work of a stream: queues, client limit and missing sensors on the server; reader thread, reconnects, losses and sample age on the client. What is left per sensor is its RPC, its conversion and its callback, about ten lines on the client and twenty on the server. A project that uses msensor can derive from `RemoteSensor` in its own code as well.
 
 ## Clocks
 

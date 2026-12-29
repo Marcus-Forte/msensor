@@ -80,7 +80,7 @@ Add msensor with `add_subdirectory()` and link what you need:
 | Target | Contents |
 | --- | --- |
 | `msensor::msensor` | Sensor types, client, recordings and protos: all a consumer needs |
-| `msensor::client` | `SensorsRemoteClient`: LiDAR, IMU and camera of a server |
+| `msensor::client` | `RemoteLidar`, `RemoteImu`, `RemoteCamera`: the sensors of a server |
 | `msensor::scan_recorder` | Reads, writes and replays `.pbscan` recordings |
 | `msensor::mid360_factory` | `makeMid360()`: a configured Mid360, without a server |
 | `msensor::server`, `msensor::bus` | Serves drivers over gRPC; the in-process bus behind it |
@@ -91,19 +91,23 @@ The dependencies are protobuf, gRPC, jsoncpp and the Livox SDK (a submodule). `M
 ### Receive from a server
 
 ```cpp
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 
-msensor::SensorsRemoteClient client("sensor-host:50051",
-                                    {.imu_queue_size = 1000, .camera = true});
-client.setScanCallback([](msensor::Scan3DI scan) { /* ... */ });
-client.setImuCallback([](msensor::IMUData imu) { /* ... */ });          // acceleration in g
-client.setFrameCallback([](msensor::CameraFrame frame) { /* ... */ });  // JPEG bytes
-client.start();
+const msensor::ServerConnection server("sensor-host:50051");
+msensor::RemoteLidar lidar(server);
+msensor::RemoteImu imu(server, 1000); // queue size
+
+lidar.setScanCallback([](msensor::Scan3DI scan) { /* ... */ });
+imu.setImuCallback([](msensor::IMUData sample) { /* ... */ }); // acceleration in g
+lidar.startSampling();
+imu.startSampling();
 ```
 
-`RemoteClientOptions` selects the streams: LiDAR and IMU are on by default, the camera is off, because it needs far more bandwidth. The queue sizes say how far the client may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses).
+There is one class per sensor: `RemoteLidar`, `RemoteImu` and `RemoteCamera`, whose JPEG frames need far more bandwidth. Each implements the interface of a local driver and can stand in for one. It is started and stopped on its own, reads its stream on its own thread, reconnects by itself, and reports `lost()` samples and its `lastSampleAge()`.
 
-The client reconnects by itself, counts lost samples (`lostScans()`, `lostImuSamples()`, `lostFrames()`) and reports its link (`linkUp()`, `lastScanAge()`, `lastImuAge()`, `lastFrameAge()`).
+Sensors made with the same `ServerConnection` share it; its `linkUp()` tells whether the server is connected. To keep a sensor apart from the others, give it a `ServerConnection` of its own.
+
+The queue size says how far a sensor may fall behind before the server drops its oldest samples; see [Queues and losses](docs/arch.md#queues-and-losses). [Adding a sensor](docs/arch.md#adding-a-sensor) lists what a new one needs.
 
 Clients in other languages can be generated from `proto/`.
 

@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -79,10 +80,13 @@ bool eventually(const std::function<bool()> &condition) {
 
 TEST(RemoteStream, ReopensAnEndedStreamAndCountsOnlyTheGapsWithinOne) {
   const std::vector<std::vector<uint32_t>> connections{{10, 11, 13}, {20, 21}};
-  size_t opened = 0; // reader thread only
+  // Both only used on the reader thread, which should stay the same one.
+  size_t opened = 0;
+  std::set<std::thread::id> readers;
   Stream stream(
       "test",
       [&](grpc::ClientContext *) {
+        readers.insert(std::this_thread::get_id());
         return connection(opened < connections.size()
                               ? connections[opened++]
                               : std::vector<uint32_t>{});
@@ -96,17 +100,23 @@ TEST(RemoteStream, ReopensAnEndedStreamAndCountsOnlyTheGapsWithinOne) {
   });
   EXPECT_FALSE(stream.lastSampleAge().has_value());
 
+  const auto receives = [&](size_t count) {
+    return eventually([&] {
+      std::lock_guard lock(m);
+      return received.size() >= count;
+    });
+  };
   stream.start();
-  EXPECT_TRUE(eventually([&] {
-    std::lock_guard lock(m);
-    return received.size() >= 5;
-  }));
+  EXPECT_TRUE(receives(1));
+  stream.start(); // no-op
+  EXPECT_TRUE(receives(5));
 
   // The stream now waits to connect again; stop() does not sit that out.
   const auto begin = std::chrono::steady_clock::now();
   stream.stop();
   EXPECT_LT(std::chrono::steady_clock::now() - begin,
             msensor::detail::kReconnectDelay / 2);
+  EXPECT_EQ(readers.size(), 1U);
   EXPECT_EQ(received, (std::vector<uint32_t>{10, 11, 13, 20, 21}));
   EXPECT_EQ(stream.lost(), 1U);
   EXPECT_TRUE(stream.lastSampleAge().has_value());
