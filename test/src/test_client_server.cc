@@ -539,6 +539,31 @@ TEST(SensorsServerTest, StartThrowsWhenTheAddressCannotBeBound) {
   server.stop(); // still safe
 }
 
+// The stream of a client does not end by itself, so a server that is destroyed
+// without stop() has to end it.
+TEST(SensorsServerTest, DestructorDoesNotWaitForStreamingClients) {
+  const std::string address = "127.0.0.1:50094";
+  auto imu = std::make_shared<msensor::SimImu>();
+  imu->startSampling();
+  auto server = std::make_unique<msensor::SensorsServer>(
+      msensor::Sensors{.imu = imu},
+      msensor::ServerOptions{.listen_address = address});
+  server->start();
+  msensor::RemoteImu client{msensor::ServerConnection(address)};
+  client.startSampling();
+  ASSERT_TRUE(eventually([&] { return client.lastSampleAge().has_value(); }));
+
+  std::atomic<bool> destroyed{false};
+  const std::jthread destroyer([&] {
+    server.reset();
+    destroyed = true;
+  });
+  EXPECT_TRUE(eventually([&] { return destroyed.load(); }));
+  // Ends the stream, so a destructor that waits for it returns and this test
+  // fails instead of hanging.
+  client.stopSampling();
+}
+
 TEST(SensorsServerTest, ServesASingleSensor) {
   const std::string address = "127.0.0.1:50074";
   auto lidar = std::make_shared<msensor::SimLidar>(true);
@@ -713,8 +738,6 @@ TEST(SensorsServerTest, ReconnectStartsANewSequenceStream) {
   });
   client.startSampling();
 
-  // No ASSERT here: a server that is destroyed without stop() waits for its
-  // clients, and this one outlives it.
   const auto session = [&](std::initializer_list<uint32_t> numbers) {
     auto feed = std::make_shared<FeedSensor>();
     msensor::SensorsServer server({.imu = feed}, {.listen_address = address});
@@ -769,8 +792,7 @@ TEST(SensorsServerTest, LinkAndSampleAgesTellWhatIsWrong) {
   EXPECT_FALSE(connection.linkUp());
 
   auto feed = std::make_shared<FeedSensor>();
-  { // No ASSERT here: a server that is destroyed without stop() waits for its
-    // clients, and these outlive it.
+  {
     msensor::SensorsServer server({.imu = feed, .lidar = feed},
                                   {.listen_address = address});
     server.start();

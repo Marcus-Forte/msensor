@@ -20,6 +20,8 @@ SensorsServer::SensorsServer(ServerOptions options,
       camera_service_(bus, options.max_clients_per_stream),
       listen_address_(std::move(options.listen_address)) {}
 
+SensorsServer::~SensorsServer() { stop(); }
+
 void SensorsServer::start() {
 
   grpc::ServerBuilder builder;
