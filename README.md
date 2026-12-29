@@ -46,7 +46,7 @@ uv run client.py --server localhost:50051   # add --lidar, --imu or --camera to 
 | Command | What it does |
 | --- | --- |
 | `sensor_publisher [config.json]` | Serves the sensors its config selects on port 50051 |
-| `remote_recorder -a <host:port> [-o out.pbscan] [--camera]` | Records the streams of a running server |
+| `remote_recorder -a <host:port> [-o out.pbscan]` | Records the streams of a running server |
 | `playback_publisher -f <file> [-s <speed>] [-p <port>] [--autoplay]` | Serves a recording as if it were live |
 | `scan_checker -f <file>` | Counts the entries of a recording |
 
@@ -139,7 +139,7 @@ Record on the sensor host, which keeps the network out of the path:
 remote_recorder -a localhost:50051 -o run.pbscan
 ```
 
-It stores LiDAR and IMU, and camera frames with `--camera` (about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
+It stores LiDAR, IMU and camera frames, those of the sensors the server has (the camera takes about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
 
 `playback_publisher -f run.pbscan` serves the file with the original timing. It starts paused; press Space, or pass `--autoplay` when there is no terminal. The other keys are `r` (rewind) and Right/Left (faster/slower).
 
