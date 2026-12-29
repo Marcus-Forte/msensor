@@ -23,7 +23,7 @@ ENV GST_PLUGIN_PATH=/usr/local/lib/aarch64-linux-gnu/gstreamer-1.0:/usr/local/li
 # need. The Boost version must be the one in the build image.
 RUN apt-get update && apt-get install -y \
     libstdc++6 \
-    libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libi2c0 libjsoncpp26 \
+    libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 gstreamer1.0-plugins-good libi2c0 libjsoncpp26 \
     libgnutls30t64 libboost-log1.92.0 libboost-thread1.92.0 \
     && rm -rf /var/lib/apt/lists/*
 

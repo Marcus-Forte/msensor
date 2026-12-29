@@ -8,7 +8,7 @@
   },
   "camera": {
     "enable": true,
-    "pipeline": "libcamerasrc sensor-config=sensor/config,width=2304,height=1296,depth=10 af-mode=manual lens-position=0.5 ae-exposure-mode=short ! video/x-raw,format=BGR,width=1536,height=864,framerate=10/1 ! appsink max-buffers=1 drop=true sync=false"
+    "pipeline": "libcamerasrc sensor-config=sensor/config,width=2304,height=1296,depth=10 af-mode=manual lens-position=0.5 ae-exposure-mode=short ! video/x-raw,format=BGR,width=1536,height=864,framerate=10/1 ! videoflip video-direction=180 ! appsink max-buffers=1 drop=true sync=false"
   },
 
   "mid360": {
