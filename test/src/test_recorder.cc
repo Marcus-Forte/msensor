@@ -8,9 +8,13 @@
 #include "recording.pb.h"
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -24,54 +28,50 @@ public:
   void SetUp() override {
     file_mock_ = std::make_shared<testing::StrictMock<IFileMock>>();
     recorder_ = std::make_shared<ScanRecorder>(file_mock_);
-
-    EXPECT_CALL(*file_mock_, close()); // from destructor
   }
 
 protected:
-  std::shared_ptr<ScanRecorder> recorder_;
+  /// What one recording asks of the file besides its writes.
+  void expectRecording() {
+    EXPECT_CALL(*file_mock_, open(testing::_));
+    EXPECT_CALL(*file_mock_, sync()).Times(AtLeast(1));
+    EXPECT_CALL(*file_mock_, close());
+  }
+
   std::shared_ptr<testing::StrictMock<IFileMock>> file_mock_;
+  std::shared_ptr<ScanRecorder> recorder_; // destroyed before the mock
 };
 
 TEST_F(TestRecorder, start) {
-  EXPECT_CALL(*file_mock_, open(testing::_));
+  expectRecording();
 
   recorder_->start();
 }
 
 namespace {
-/// Collects what a recorder writes: each write() call and the concatenation.
-struct Captured {
-  std::vector<std::string> writes;
-  std::string all;
-  int flushes = 0;
-};
-
-void captureWrites(IFileMock &mock, Captured &out) {
-  EXPECT_CALL(mock, write(_, _))
-      .WillRepeatedly([&out](const char *data, size_t size) {
-        out.writes.emplace_back(data, size);
-        out.all.append(data, size);
-      });
-  EXPECT_CALL(mock, flush()).WillRepeatedly([&out] { ++out.flushes; });
+/// The entry is a native-endian uint64 byte count, then that many bytes, all in
+/// one write.
+void expectFramedEntry(const std::vector<std::string> &writes,
+                       size_t payload_size) {
+  ASSERT_EQ(writes.size(), 1U);
+  ASSERT_EQ(writes[0].size(), sizeof(uint64_t) + payload_size);
+  uint64_t prefix;
+  std::memcpy(&prefix, writes[0].data(), sizeof(prefix));
+  EXPECT_EQ(prefix, payload_size);
 }
 
-/// The entry is a native-endian uint64 byte count, then that many bytes.
-void expectFramedEntry(const Captured &c, size_t payload_size) {
-  ASSERT_EQ(c.writes.size(), 2U);
-  ASSERT_EQ(c.writes[0].size(), sizeof(uint64_t));
-  uint64_t prefix;
-  std::memcpy(&prefix, c.writes[0].data(), sizeof(prefix));
-  EXPECT_EQ(prefix, payload_size);
-  EXPECT_EQ(c.writes[1].size(), payload_size);
-  EXPECT_EQ(c.flushes, 1);
+void captureWrites(IFileMock &mock, std::vector<std::string> &out) {
+  EXPECT_CALL(mock, write(_, _))
+      .WillRepeatedly([&out](const char *data, size_t size) {
+        out.emplace_back(data, size);
+      });
 }
 } // namespace
 
 TEST_F(TestRecorder, record_scan) {
-  EXPECT_CALL(*file_mock_, open(testing::_));
-  Captured captured;
-  captureWrites(*file_mock_, captured);
+  expectRecording();
+  std::vector<std::string> writes;
+  captureWrites(*file_mock_, writes);
   auto scan = Scan3DI{};
   // Add points. Zeros may not be serialized.
   scan.points.emplace_back(1, 2, 3);
@@ -80,18 +80,19 @@ TEST_F(TestRecorder, record_scan) {
 
   recorder_->start();
   recorder_->record(scan);
+  recorder_->stop();
 
-  expectFramedEntry(captured, 40);
+  expectFramedEntry(writes, 40);
   sensors::RecordingEntry entry;
-  ASSERT_TRUE(entry.ParseFromString(captured.writes[1]));
+  ASSERT_TRUE(entry.ParseFromString(writes[0].substr(sizeof(uint64_t))));
   ASSERT_TRUE(entry.has_scan());
   EXPECT_EQ(entry.scan().header().timestamp(), 10U);
 }
 
 TEST_F(TestRecorder, record_imu) {
-  EXPECT_CALL(*file_mock_, open(testing::_));
-  Captured captured;
-  captureWrites(*file_mock_, captured);
+  expectRecording();
+  std::vector<std::string> writes;
+  captureWrites(*file_mock_, writes);
   const auto imu = IMUData{Header{10, 0},
                            1,
                            2,
@@ -102,43 +103,313 @@ TEST_F(TestRecorder, record_imu) {
 
   recorder_->start();
   recorder_->record(imu);
+  recorder_->stop();
 
-  expectFramedEntry(captured, 36); // 1 imu
+  expectFramedEntry(writes, 36); // 1 imu
   sensors::RecordingEntry entry;
-  ASSERT_TRUE(entry.ParseFromString(captured.writes[1]));
+  ASSERT_TRUE(entry.ParseFromString(writes[0].substr(sizeof(uint64_t))));
   ASSERT_TRUE(entry.has_imu());
 }
 
-TEST_F(TestRecorder, write_failure_surfaces_from_record) {
-  EXPECT_CALL(*file_mock_, open(testing::_));
-  EXPECT_CALL(*file_mock_, write(_, _))
-      .WillOnce(Throw(std::runtime_error("disk full")));
-  recorder_->start();
-  EXPECT_THROW(recorder_->record(IMUData{Header{10, 0}, 1, 2, 3, 4, 5, 6}),
-               std::runtime_error);
-}
-
-TEST_F(TestRecorder, flush_failure_surfaces_from_record) {
-  EXPECT_CALL(*file_mock_, open(testing::_));
-  EXPECT_CALL(*file_mock_, write(_, _)).Times(2);
-  EXPECT_CALL(*file_mock_, flush())
-      .WillOnce(Throw(std::runtime_error("disk full")));
-  recorder_->start();
-  EXPECT_THROW(recorder_->record(IMUData{Header{10, 0}, 1, 2, 3, 4, 5, 6}),
-               std::runtime_error);
-}
 TEST_F(TestRecorder, records_nothing_before_start_or_after_stop) {
-  // StrictMock: any write()/flush() call would fail the test.
+  // StrictMock: any call would fail the test.
   recorder_->record(Scan3DI{});
   recorder_->record(IMUData{});
+  recorder_->stop();
 
-  EXPECT_CALL(*file_mock_, open(testing::_));
-  // From stop(); the fixture expects the destructor's close().
-  EXPECT_CALL(*file_mock_, close()).RetiresOnSaturation();
+  expectRecording();
   recorder_->start("unused.pbscan");
   recorder_->stop();
   recorder_->record(Scan3DI{});
   recorder_->record(IMUData{});
+  recorder_->stop();
+}
+
+// --- The writer and sync threads, over a file that can hang and fail. -------
+
+namespace {
+
+using namespace std::chrono_literals;
+
+/// Logs of one level, collected while it lives. Read them when no recorder
+/// thread runs.
+class Logged {
+public:
+  explicit Logged(msensor::log::Level wanted) {
+    msensor::log::setSink(
+        [this, wanted](msensor::log::Level level, std::string_view message) {
+          if (level == wanted) {
+            ++count;
+            last = message;
+          }
+        });
+  }
+  ~Logged() { msensor::log::setSink({}); }
+  int count = 0;
+  std::string last;
+};
+
+class FakeFile : public IFile {
+public:
+  void open(const std::string &) override {}
+  void write(const char *data, size_t size) override {
+    std::unique_lock lock(mutex_);
+    ++write_calls_;
+    changed_.notify_all();
+    changed_.wait(lock, [this] { return !write_hangs_; });
+    if (write_calls_ == failing_write_) {
+      throw std::runtime_error("No space left on device");
+    }
+    sensors::RecordingEntry entry;
+    ASSERT_TRUE(entry.ParseFromArray(data + sizeof(std::uint64_t),
+                                     static_cast<int>(size - 8)));
+    written_.push_back(entry.imu().header().sequence_number());
+    events_.push_back("write");
+  }
+  void sync() override {
+    std::unique_lock lock(mutex_);
+    events_.push_back("sync");
+    ++syncs_;
+    changed_.notify_all();
+    changed_.wait(lock, [this] { return !sync_hangs_; });
+    if (sync_fails_) {
+      throw std::runtime_error("Input/output error");
+    }
+  }
+  void close() override {
+    const std::lock_guard lock(mutex_);
+    events_.push_back("close");
+  }
+
+  void hangWrites(bool hang) { set(write_hangs_, hang); }
+  void hangSyncs(bool hang) { set(sync_hangs_, hang); }
+  void failSyncs() { set(sync_fails_, true); }
+  void failWrite(int call) { set(failing_write_, call); }
+  void release() {
+    hangWrites(false);
+    hangSyncs(false);
+  }
+
+  /// Waits up to 5 s for the given number of calls.
+  bool awaitWrites(int calls) { return await(write_calls_, calls); }
+  bool awaitSyncs(int calls) { return await(syncs_, calls); }
+
+  int writeCalls() { return get(write_calls_); }
+  int syncs() { return get(syncs_); }
+  /// Sequence numbers of the IMU samples written.
+  std::vector<std::uint32_t> written() { return get(written_); }
+  std::vector<std::string> events() { return get(events_); }
+
+private:
+  template <class T> void set(T &member, T value) {
+    {
+      const std::lock_guard lock(mutex_);
+      member = value;
+    }
+    changed_.notify_all();
+  }
+  template <class T> T get(const T &member) {
+    const std::lock_guard lock(mutex_);
+    return member;
+  }
+  bool await(const int &counter, int calls) {
+    std::unique_lock lock(mutex_);
+    return changed_.wait_for(lock, 5s, [&] { return counter >= calls; });
+  }
+
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool write_hangs_ = false;
+  bool sync_hangs_ = false;
+  bool sync_fails_ = false;
+  int failing_write_ = 0; ///< which call, 0: none
+  int write_calls_ = 0;
+  int syncs_ = 0;
+  std::vector<std::uint32_t> written_;
+  std::vector<std::string> events_;
+};
+
+/// A recorder over a FakeFile. The file is released at the end, or a failing
+/// test would hang.
+struct FakeRecording {
+  explicit FakeRecording(size_t depth = ScanRecorder::kQueueDepth)
+      : recorder(file, depth) {}
+  ~FakeRecording() { file->release(); }
+  void record(std::uint32_t seq) {
+    recorder.record(IMUData{Header{1, seq}, 1, 2, 3, 4, 5, 6});
+  }
+  std::shared_ptr<FakeFile> file = std::make_shared<FakeFile>();
+  ScanRecorder recorder;
+};
+
+std::vector<std::uint32_t> sequence(std::uint32_t first, std::uint32_t end) {
+  std::vector<std::uint32_t> out;
+  for (std::uint32_t i = first; i < end; ++i) {
+    out.push_back(i);
+  }
+  return out;
+}
+
+} // namespace
+
+TEST(ScanRecorderThreads, StopWritesEverythingQueuedInTheOrderRecorded) {
+  FakeRecording recording;
+  recording.file->hangWrites(true);
+  recording.recorder.start("fake");
+  std::thread first([&] {
+    for (std::uint32_t i = 0; i < 100; ++i) {
+      recording.record(i);
+    }
+  });
+  std::thread second([&] {
+    for (std::uint32_t i = 1000; i < 1100; ++i) {
+      recording.record(i);
+    }
+  });
+  first.join();
+  second.join();
+  recording.file->hangWrites(false);
+  recording.recorder.stop();
+
+  std::vector<std::uint32_t> of_first;
+  std::vector<std::uint32_t> of_second;
+  for (const auto seq : recording.file->written()) {
+    (seq < 1000 ? of_first : of_second).push_back(seq);
+  }
+  EXPECT_EQ(of_first, sequence(0, 100));
+  EXPECT_EQ(of_second, sequence(1000, 1100));
+  EXPECT_EQ(recording.recorder.lost(), 0U);
+}
+
+TEST(ScanRecorderThreads, RecordDoesNotWaitAndAFullQueueLosesTheOldest) {
+  FakeRecording recording(/*depth=*/4);
+  recording.file->hangWrites(true);
+  recording.recorder.start("fake");
+  recording.record(0);
+  ASSERT_TRUE(recording.file->awaitWrites(1)); // the writer holds it
+  auto recorded = std::async(std::launch::async, [&] {
+    for (std::uint32_t i = 1; i <= 10; ++i) {
+      recording.record(i);
+    }
+  });
+  const bool returned = recorded.wait_for(5s) == std::future_status::ready;
+  EXPECT_TRUE(returned);
+  EXPECT_EQ(recording.recorder.lost(), 6U);
+  recording.file->hangWrites(false);
+  recording.recorder.stop();
+  EXPECT_EQ(recording.file->written(),
+            (std::vector<std::uint32_t>{0, 7, 8, 9, 10}));
+}
+
+TEST(ScanRecorderThreads, AWriteErrorEndsTheRecordingWithItsReason) {
+  Logged errors(msensor::log::Level::error);
+  FakeRecording recording;
+  recording.file->hangWrites(true);
+  recording.file->failWrite(3);
+  recording.recorder.start("full.pbscan");
+  for (std::uint32_t i = 0; i < 5; ++i) {
+    recording.record(i);
+  }
+  EXPECT_EQ(recording.recorder.error(), "");
+  recording.file->hangWrites(false);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (recording.recorder.error().empty() &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_EQ(recording.recorder.error(), "No space left on device");
+  recording.record(5);
+  recording.recorder.stop();
+
+  EXPECT_EQ(recording.file->writeCalls(), 3);
+  EXPECT_EQ(recording.file->written(), sequence(0, 2));
+  EXPECT_EQ(errors.count, 1);
+  EXPECT_NE(errors.last.find("full.pbscan: No space left on device"),
+            std::string::npos)
+      << errors.last;
+}
+
+TEST(ScanRecorderThreads, SyncsAtOnceAndThenAboutOnceASecond) {
+  FakeRecording recording;
+  const auto started = std::chrono::steady_clock::now();
+  recording.recorder.start("fake");
+  ASSERT_TRUE(recording.file->awaitSyncs(1));
+  const auto first = std::chrono::steady_clock::now();
+  EXPECT_LT(first - started, 500ms);
+  ASSERT_TRUE(recording.file->awaitSyncs(2));
+  EXPECT_GT(std::chrono::steady_clock::now() - first, 900ms);
+}
+
+TEST(ScanRecorderThreads,
+     WritingGoesOnWhileASyncHangsAndTheLastSyncFollowsTheLastWrite) {
+  FakeRecording recording;
+  recording.file->hangSyncs(true);
+  recording.recorder.start("fake");
+  ASSERT_TRUE(recording.file->awaitSyncs(1));
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    recording.record(i);
+  }
+  EXPECT_TRUE(recording.file->awaitWrites(3));
+
+  auto stopped =
+      std::async(std::launch::async, [&] { recording.recorder.stop(); });
+  EXPECT_EQ(stopped.wait_for(200ms), std::future_status::timeout);
+  recording.file->hangSyncs(false);
+  ASSERT_EQ(stopped.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(recording.file->events(),
+            (std::vector<std::string>{"sync", "write", "write", "write", "sync",
+                                      "close"}));
+}
+
+TEST(ScanRecorderThreads, StopDoesNotWaitForThePauseToEnd) {
+  FakeRecording recording;
+  recording.recorder.start("fake");
+  ASSERT_TRUE(recording.file->awaitSyncs(1));
+  std::this_thread::sleep_for(100ms);
+  const auto started = std::chrono::steady_clock::now();
+  recording.recorder.stop();
+  EXPECT_LT(std::chrono::steady_clock::now() - started, 500ms);
+}
+
+TEST(ScanRecorderThreads, AFailingSyncIsOneWarningAndTheRecordingGoesOn) {
+  Logged warnings(msensor::log::Level::warn);
+  FakeRecording recording;
+  recording.file->failSyncs();
+  recording.recorder.start("fake.pbscan");
+  ASSERT_TRUE(recording.file->awaitSyncs(1));
+  std::this_thread::sleep_for(1300ms); // longer than the pause
+  recording.record(1);
+  recording.recorder.stop();
+  EXPECT_EQ(recording.file->syncs(), 1);
+  EXPECT_EQ(recording.file->written(), sequence(1, 2));
+  EXPECT_EQ(recording.recorder.error(), "");
+  EXPECT_EQ(warnings.count, 1);
+  EXPECT_NE(warnings.last.find("fake.pbscan: Input/output error; a power cut"),
+            std::string::npos)
+      << warnings.last;
+}
+
+TEST(ScanRecorderThreads, StartAfterStopStartsOver) {
+  Logged errors(msensor::log::Level::error);
+  FakeRecording recording(/*depth=*/1);
+  recording.file->hangWrites(true);
+  recording.file->failWrite(2);
+  recording.recorder.start("fake");
+  recording.record(0);
+  ASSERT_TRUE(recording.file->awaitWrites(1));
+  recording.record(1);
+  recording.record(2); // 1 is lost
+  recording.file->hangWrites(false);
+  recording.recorder.stop(); // the write of 2 fails
+  EXPECT_EQ(recording.recorder.lost(), 1U);
+  EXPECT_EQ(recording.recorder.error(), "No space left on device");
+
+  recording.recorder.start("fake");
+  EXPECT_EQ(recording.recorder.lost(), 0U);
+  EXPECT_EQ(recording.recorder.error(), "");
+  recording.record(3);
+  recording.recorder.stop();
+  EXPECT_EQ(recording.file->written(), (std::vector<std::uint32_t>{0, 3}));
 }
 
 // --- Recordings on disk: ScanRecorder + File written, ScanPlayer read. ---
@@ -234,22 +505,18 @@ TEST(FileTest, WriteHonoursSize) {
   EXPECT_EQ(content, "abcXY");
 }
 
-TEST(FileTest, WriteAndFlushToFullDeviceThrow) {
+TEST(FileTest, WriteToAFullDeviceSaysSo) {
   if (!std::filesystem::exists("/dev/full")) {
     GTEST_SKIP() << "/dev/full not available";
   }
   File file;
   file.open("/dev/full");
-  // Buffered: the failure may show on write() or only on flush().
-  EXPECT_THROW(
-      {
-        file.write("x", 1);
-        file.flush();
-      },
-      std::runtime_error);
-  // The stream stays failed.
-  EXPECT_THROW(file.write("x", 1), std::runtime_error);
-  EXPECT_THROW(file.flush(), std::runtime_error);
+  try {
+    file.write("x", 1);
+    FAIL() << "no error";
+  } catch (const std::runtime_error &error) {
+    EXPECT_STREQ(error.what(), "No space left on device");
+  }
 }
 
 TEST(FileTest, OpenFailureThrows) {
@@ -551,23 +818,6 @@ TEST(CameraRecording, NextSensorStampLooksPastFramesWithoutMovingThePlayer) {
 
 namespace {
 
-/// Counts the warnings logged while it lives.
-class Warnings {
-public:
-  Warnings() {
-    msensor::log::setSink(
-        [this](msensor::log::Level level, std::string_view message) {
-          if (level == msensor::log::Level::warn) {
-            ++count;
-            last = message;
-          }
-        });
-  }
-  ~Warnings() { msensor::log::setSink({}); }
-  int count = 0;
-  std::string last;
-};
-
 /// A recording of an IMU sample, a scan, a camera frame and an IMU sample, and
 /// where each entry ends.
 struct SmallRecording {
@@ -614,7 +864,7 @@ size_t countEntries(ScanPlayer &player) {
 void expectRead(const std::filesystem::path &path, const std::string &bytes,
                 size_t entries, int warnings) {
   writeFile(path, bytes);
-  Warnings logged;
+  Logged logged(msensor::log::Level::warn);
   ScanPlayer player(path);
   EXPECT_EQ(countEntries(player), entries);
   EXPECT_FALSE(player.next()); // and stays at the end
@@ -654,7 +904,7 @@ TEST(ScanPlayerTest, TheWarningNamesTheFileAndTheBytesLeftOut) {
   const auto path = dir / "cut.pbscan";
   const std::string cut = whole.bytes.substr(0, whole.ends[1] + 3);
   writeFile(path, cut);
-  Warnings logged;
+  Logged logged(msensor::log::Level::warn);
   ScanPlayer player(path);
   EXPECT_EQ(countEntries(player), 2U);
   EXPECT_NE(logged.last.find(path.string()), std::string::npos) << logged.last;
@@ -701,7 +951,7 @@ TEST(ScanPlayerTest, AnEntryThatDoesNotParseEndsTheRecording) {
   expectRead(path, bytes, 1, 1);
 
   // Once next() is there, the walks stop there too.
-  Warnings logged;
+  Logged logged(msensor::log::Level::warn);
   ScanPlayer player(path);
   EXPECT_EQ(countEntries(player), 1U);
   EXPECT_FALSE(player.contains(sensors::RecordingEntry::kCamera));

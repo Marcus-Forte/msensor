@@ -446,7 +446,8 @@ PassResult recordAll(const Recording &rec, bool *identical) {
   const auto out = g_options->tmp / ("bench_" + rec.name + ".pbscan");
   {
     auto file = std::make_shared<msensor::File>();
-    msensor::ScanRecorder recorder(file);
+    // Fed faster than any disk: every entry has to fit into the queue.
+    msensor::ScanRecorder recorder(file, rec.order.size());
     recorder.start(out.string());
     size_t s = 0;
     size_t i = 0;

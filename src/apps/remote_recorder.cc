@@ -76,9 +76,9 @@ int main(int argc, char **argv) {
 
   const auto file = std::make_shared<msensor::File>();
   msensor::ScanRecorder recorder(file);
-  std::atomic<std::size_t> scans_saved{0};
-  std::atomic<std::size_t> imu_samples_saved{0};
-  std::atomic<std::size_t> frames_saved{0};
+  std::atomic<std::size_t> scans_received{0};
+  std::atomic<std::size_t> imu_samples_received{0};
+  std::atomic<std::size_t> frames_received{0};
 
   if (!output.empty()) {
     if (!output.ends_with(".pbscan")) {
@@ -91,8 +91,8 @@ int main(int argc, char **argv) {
 
   // A recorder wants every sample, so it asks for the server's largest queues
   // (kLidarQueueLimits, kImuQueueLimits and kCameraQueueLimits in
-  // grpc/sensor_stream.hh): slack for a slow disk or network of about 3 s of
-  // Mid360 scans (10 MB) at 21 Hz and 20 s of IMU samples at 200 Hz.
+  // grpc/sensor_stream.hh): slack for a slow network of about 3 s of Mid360
+  // scans (10 MB) at 21 Hz and 20 s of IMU samples at 200 Hz.
   const msensor::ServerConnection server(address);
   msensor::RemoteLidar lidar(server, 64);
   msensor::RemoteImu imu(server, 4000);
@@ -100,23 +100,23 @@ int main(int argc, char **argv) {
   std::cout << "Connecting to " << address << "..." << std::endl;
 
   // The callbacks run on the reader threads; the recorder is thread-safe.
-  const auto save = [&](std::atomic<std::size_t> &saved, const char *what) {
+  const auto save = [&](std::atomic<std::size_t> &received, const char *what) {
     return [&, what](const auto &sample) {
       recorder.record(sample);
-      if (saved++ == 0) {
+      if (received++ == 0) {
         std::cout << "Connected to " << address << "; Receiving " << what
                   << std::endl;
       }
     };
   };
-  lidar.setScanCallback(save(scans_saved, "LiDAR data"));
-  imu.setImuCallback(save(imu_samples_saved, "IMU data"));
-  camera.setFrameCallback(save(frames_saved, "camera frames"));
+  lidar.setScanCallback(save(scans_received, "LiDAR data"));
+  imu.setImuCallback(save(imu_samples_received, "IMU data"));
+  camera.setFrameCallback(save(frames_received, "camera frames"));
   lidar.startSampling();
   imu.startSampling();
   camera.startSampling();
 
-  while (!g_should_stop.load()) {
+  while (!g_should_stop.load() && recorder.error().empty()) {
     std::this_thread::sleep_for(kIdleSleep);
   }
 
@@ -125,11 +125,15 @@ int main(int argc, char **argv) {
   camera.stopSampling();
   recorder.stop();
   std::cout << "Saved recording to " << recorder.getFilename() << std::endl;
-  std::cout << "Saved entries - LiDAR: " << scans_saved
-            << ", IMU: " << imu_samples_saved << ", Camera: " << frames_saved
-            << std::endl;
+  std::cout << "Received entries - LiDAR: " << scans_received
+            << ", IMU: " << imu_samples_received
+            << ", Camera: " << frames_received << std::endl;
   std::cout << "Lost entries - LiDAR: " << lidar.lost()
             << ", IMU: " << imu.lost() << ", Camera: " << camera.lost()
-            << std::endl;
+            << ", Recorder: " << recorder.lost() << std::endl;
+  if (const std::string error = recorder.error(); !error.empty()) {
+    std::cerr << "Error: the recording ends early: " << error << std::endl;
+    return 1;
+  }
   return 0;
 }

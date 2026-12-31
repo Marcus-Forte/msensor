@@ -298,6 +298,7 @@ TEST(RecordingSensorDriver, CameraFramesArePacedWithTheRestAndUnchanged) {
   recording.recorder.record(imuAt(kBase, 0));
   recording.recorder.record(makeFrame(kBase + 150'000'000, 7));
   recording.recorder.record(imuAt(kBase + 300'000'000, 1));
+  recording.recorder.stop();
 
   msensor::RecordingSensorDriver driver(recording.path, 1.0);
   EXPECT_TRUE(driver.hasCameraFrames());
@@ -329,6 +330,7 @@ TEST(RecordingSensorDriver, CameraFramesOnAnotherClockDoNotStallPlayback) {
     recording.recorder.record(imuAt(kSensor, 0));
     recording.recorder.record(makeFrame(camera + 1, 1));
     recording.recorder.record(imuAt(kSensor + 100'000'000, 1));
+    recording.recorder.stop();
 
     msensor::RecordingSensorDriver driver(recording.path, 1.0);
     Trace trace;
@@ -370,6 +372,8 @@ TEST(RecordingSensorDriver, ACameraClockSlightlyAheadDoesNotDelayTheImu) {
             makeFrame(kSensor + (i * 10 + ahead_ms) * kMs, frames++));
       }
     }
+    recording.recorder.stop();
+
     Trace trace;
     playAll(recording.path, trace, 31 + frames);
     // The last IMU sample is due after 300 ms; were the frames waited for, it
@@ -394,6 +398,8 @@ TEST(RecordingSensorDriver, FramesBeforeTheFirstSensorEntryArePaced) {
     recording.recorder.record(imuAt(kSensor, 0));
     recording.recorder.record(makeFrame(camera + 400 * kMs, 4));
     recording.recorder.record(imuAt(kSensor + 200 * kMs, 1));
+
+    recording.recorder.stop();
 
     Trace trace;
     playAll(recording.path, trace, 7);
@@ -420,6 +426,8 @@ TEST(RecordingSensorDriver, FramesInAndAfterASensorPauseArePaced) {
     for (uint32_t i = 4; i < 7; ++i) {
       recording.recorder.record(makeFrame(camera + (1100 + i * 100) * kMs, i));
     }
+    recording.recorder.stop();
+
     Trace trace;
     playAll(recording.path, trace, 9);
     EXPECT_GE(trace.between(1, 4), 290ms) << camera;
@@ -434,6 +442,7 @@ TEST(RecordingSensorDriver, ARecordingOfFramesOnlyIsPacedByThem) {
   TempRecording recording("frames_only");
   recording.recorder.record(makeFrame(1'000'000'000, 0));
   recording.recorder.record(makeFrame(1'200'000'000, 1));
+  recording.recorder.stop();
   msensor::RecordingSensorDriver driver(recording.path, 1.0);
   Trace trace;
   trace.attach(driver);
@@ -446,6 +455,7 @@ TEST(RecordingSensorDriver, ARecordingOfFramesOnlyIsPacedByThem) {
 TEST(RecordingSensorDriver, AnEntryOfAnUnknownKindIsSkipped) {
   TempRecording recording("unknown");
   recording.recorder.record(imuAt(1'000, 0));
+  recording.recorder.stop();
   {
     // Field 9 of RecordingEntry, which this build does not have.
     std::ofstream out(recording.path, std::ios::binary | std::ios::app);
@@ -455,7 +465,6 @@ TEST(RecordingSensorDriver, AnEntryOfAnUnknownKindIsSkipped) {
               "abc",
               5);
   }
-  recording.recorder.stop();
 
   msensor::RecordingSensorDriver driver(recording.path, 0.0);
   EXPECT_FALSE(driver.hasCameraFrames());
@@ -477,6 +486,7 @@ TEST(RecordingCamera, DeliversTheRecordedBytesAsJpegFrames) {
   raw.set_encoding(sensors::CameraEncoding::RGB8); // not ours: skipped
   recording.recorder.record(raw);
   recording.recorder.record(makeFrame(57, 5));
+  recording.recorder.stop();
 
   auto driver =
       std::make_shared<msensor::RecordingSensorDriver>(recording.path, 0.0);
