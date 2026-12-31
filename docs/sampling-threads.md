@@ -104,6 +104,9 @@ counting while no client is connected. The constants live in
 callbacks; sampling again requires `init()` first. Its SDK callback lifecycle
 therefore differs from the explicitly joined `std::jthread` drivers.
 
+`ScanRecorder` writes on threads of its own ([arch.md](arch.md#recordings)), so a
+callback that records does not hold up the thread it runs on.
+
 ## No consumer, no work
 
 Sequence numbers count produced samples, so a driver that skips work while its

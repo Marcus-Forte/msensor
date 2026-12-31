@@ -143,7 +143,7 @@ A sensor that is not there answers `UNAVAILABLE` with the text `Lidar not availa
 
 A client asks for its queue depth with `max_queued_samples`. When the queue is full the oldest sample is dropped, so the client always gets the newest ones, in order.
 
-A request of 0 gives the stream's default, and a request above its cap gives the cap; [sampling-threads.md](sampling-threads.md) lists both. LiDAR and camera default to 1, "latest wins", which suits scans and frames. A consumer that integrates every IMU sample wants a deep queue. `remote_recorder` asks for the caps, which bridge a stall of about 3 s of Mid360 scans and 20 s of IMU samples.
+A request of 0 gives the stream's default, and a request above its cap gives the cap; [sampling-threads.md](sampling-threads.md) lists both. LiDAR and camera default to 1, "latest wins", which suits scans and frames. A consumer that integrates every IMU sample wants a deep queue. `remote_recorder` asks for the caps, which bridge a stall of the network of about 3 s of Mid360 scans and 20 s of IMU samples.
 
 A loss shows as a jump in `header.sequence_number`. A remote sensor counts these jumps:
 
@@ -166,7 +166,18 @@ flowchart LR
     camera --> server
 ```
 
-A `.pbscan` file is a sequence of entries. Each is a native-endian `uint64` byte count and a serialized `sensors::RecordingEntry` (`proto/recording.proto`): a scan, an IMU sample or a camera frame as it was streamed. Readers skip the kinds they do not know, so new kinds can be added. `ScanRecorder` flushes after every entry, so a killed recorder loses at most the last one.
+A `.pbscan` file is a sequence of entries. Each is a native-endian `uint64` byte count and a serialized `sensors::RecordingEntry` (`proto/recording.proto`): a scan, an IMU sample or a camera frame as it was streamed. Readers skip the kinds they do not know, so new kinds can be added.
+
+`ScanRecorder` never makes its caller wait for the disk. `record()` serializes the sample and puts it into a queue of 4096 entries, about 18 s of a Mid360 with its IMU and a camera. One thread writes the queue to the file, and another syncs the file once a second. They are apart because one sync can take long on a busy disk: up to 13 s on the SD card of a Raspberry Pi 5.
+
+| What happens | What is lost |
+| --- | --- |
+| The disk cannot keep up | The oldest entries, once the queue is full; `lost()` counts them |
+| A write fails, for example on a full disk | Everything after it; `error()` has the reason |
+| The process is killed | What is in the queue |
+| The power is cut | About the last second |
+
+The last three can leave a file that ends within an entry, and a power cut also a hole of zeros. `ScanPlayer` ends a recording before the first entry that is not whole and logs how much it leaves out.
 
 `RecordingSensorDriver` paces the playback by the LiDAR and IMU stamps. A frame keeps its distance from the frame before it, but stays between the scans and IMU samples around it in the file, because the camera may be on another clock. Frames without a scan or IMU sample before them are paced by their own stamps.
 

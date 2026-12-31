@@ -1,29 +1,28 @@
 #pragma once
 
 #include "msensor/interface/IFile.hh"
-#include <fstream>
 
 namespace msensor {
 /**
- * @brief Filesystem-backed implementation of `IFile`.
+ * @brief Filesystem-backed implementation of `IFile`, on a file descriptor.
+ * Errors are std::system_error.
  */
 class File : public IFile {
 public:
-  File();
+  File() = default;
   ~File() override;
-  /// Open (truncate) a file for binary output. Throws std::runtime_error if
-  /// the file cannot be opened.
+  File(const File &) = delete;
+  File &operator=(const File &) = delete;
+
+  /// Open (truncate) a file for binary output.
   void open(const std::string &filename) override;
-  /// Write a buffer to the open file. Throws std::runtime_error if the file
-  /// is in a failed state.
+  /// what() of a failure is the system's text alone.
   void write(const char *data, size_t size) override;
-  /// Flush to the OS. Throws std::runtime_error if the file is in a failed
-  /// state.
-  void flush() override;
-  /// Close the current file handle.
+  /// fdatasync(); what() of a failure is the system's text alone.
+  void sync() override;
   void close() override;
 
 private:
-  std::ofstream file_;
+  int fd_ = -1;
 };
 } // namespace msensor

@@ -184,6 +184,33 @@ TEST(RecordingSensorDriver, ClearingCallbackWaitsForRunningCallback) {
   EXPECT_EQ(calls.load(), calls_after_clear);
 }
 
+// A power cut leaves the last entry partial.
+TEST(RecordingSensorDriver, PlaysACutOffRecordingToItsEnd) {
+  RecordingFixture recording("cut");
+  std::filesystem::resize_file(recording.path,
+                               std::filesystem::file_size(recording.path) - 10);
+  const size_t n = recording.entries.size() - 1;
+  msensor::RecordingSensorDriver driver(recording.path, 0.0);
+  Sink sink;
+  sink.attach(driver);
+  driver.startSampling();
+  for (size_t round = 1; round <= 2; ++round) {
+    SCOPED_TRACE(round);
+    ASSERT_TRUE(sink.waitFor(round * n));
+    for (int i = 0; i < 200 && !driver.isFinished(); ++i) {
+      std::this_thread::sleep_for(5ms);
+    }
+    ASSERT_TRUE(driver.isFinished());
+    if (round == 1) {
+      driver.requestReset();
+      driver.setPaused(false);
+    }
+  }
+  driver.stopSampling();
+  std::lock_guard lock(sink.m);
+  EXPECT_EQ(sink.received.size(), 2 * n);
+}
+
 TEST(RecordingSensorDriver, RejectsNegativeSpeed) {
   RecordingFixture recording("speed");
   EXPECT_THROW(msensor::RecordingSensorDriver(recording.path, -1.0),
@@ -271,6 +298,7 @@ TEST(RecordingSensorDriver, CameraFramesArePacedWithTheRestAndUnchanged) {
   recording.recorder.record(imuAt(kBase, 0));
   recording.recorder.record(makeFrame(kBase + 150'000'000, 7));
   recording.recorder.record(imuAt(kBase + 300'000'000, 1));
+  recording.recorder.stop();
 
   msensor::RecordingSensorDriver driver(recording.path, 1.0);
   EXPECT_TRUE(driver.hasCameraFrames());
@@ -302,6 +330,7 @@ TEST(RecordingSensorDriver, CameraFramesOnAnotherClockDoNotStallPlayback) {
     recording.recorder.record(imuAt(kSensor, 0));
     recording.recorder.record(makeFrame(camera + 1, 1));
     recording.recorder.record(imuAt(kSensor + 100'000'000, 1));
+    recording.recorder.stop();
 
     msensor::RecordingSensorDriver driver(recording.path, 1.0);
     Trace trace;
@@ -343,6 +372,8 @@ TEST(RecordingSensorDriver, ACameraClockSlightlyAheadDoesNotDelayTheImu) {
             makeFrame(kSensor + (i * 10 + ahead_ms) * kMs, frames++));
       }
     }
+    recording.recorder.stop();
+
     Trace trace;
     playAll(recording.path, trace, 31 + frames);
     // The last IMU sample is due after 300 ms; were the frames waited for, it
@@ -367,6 +398,8 @@ TEST(RecordingSensorDriver, FramesBeforeTheFirstSensorEntryArePaced) {
     recording.recorder.record(imuAt(kSensor, 0));
     recording.recorder.record(makeFrame(camera + 400 * kMs, 4));
     recording.recorder.record(imuAt(kSensor + 200 * kMs, 1));
+
+    recording.recorder.stop();
 
     Trace trace;
     playAll(recording.path, trace, 7);
@@ -393,6 +426,8 @@ TEST(RecordingSensorDriver, FramesInAndAfterASensorPauseArePaced) {
     for (uint32_t i = 4; i < 7; ++i) {
       recording.recorder.record(makeFrame(camera + (1100 + i * 100) * kMs, i));
     }
+    recording.recorder.stop();
+
     Trace trace;
     playAll(recording.path, trace, 9);
     EXPECT_GE(trace.between(1, 4), 290ms) << camera;
@@ -407,6 +442,7 @@ TEST(RecordingSensorDriver, ARecordingOfFramesOnlyIsPacedByThem) {
   TempRecording recording("frames_only");
   recording.recorder.record(makeFrame(1'000'000'000, 0));
   recording.recorder.record(makeFrame(1'200'000'000, 1));
+  recording.recorder.stop();
   msensor::RecordingSensorDriver driver(recording.path, 1.0);
   Trace trace;
   trace.attach(driver);
@@ -419,6 +455,7 @@ TEST(RecordingSensorDriver, ARecordingOfFramesOnlyIsPacedByThem) {
 TEST(RecordingSensorDriver, AnEntryOfAnUnknownKindIsSkipped) {
   TempRecording recording("unknown");
   recording.recorder.record(imuAt(1'000, 0));
+  recording.recorder.stop();
   {
     // Field 9 of RecordingEntry, which this build does not have.
     std::ofstream out(recording.path, std::ios::binary | std::ios::app);
@@ -428,7 +465,6 @@ TEST(RecordingSensorDriver, AnEntryOfAnUnknownKindIsSkipped) {
               "abc",
               5);
   }
-  recording.recorder.stop();
 
   msensor::RecordingSensorDriver driver(recording.path, 0.0);
   EXPECT_FALSE(driver.hasCameraFrames());
@@ -450,6 +486,7 @@ TEST(RecordingCamera, DeliversTheRecordedBytesAsJpegFrames) {
   raw.set_encoding(sensors::CameraEncoding::RGB8); // not ours: skipped
   recording.recorder.record(raw);
   recording.recorder.record(makeFrame(57, 5));
+  recording.recorder.stop();
 
   auto driver =
       std::make_shared<msensor::RecordingSensorDriver>(recording.path, 0.0);

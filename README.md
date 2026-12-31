@@ -139,7 +139,7 @@ Record on the sensor host, which keeps the network out of the path:
 remote_recorder -a localhost:50051 -o run.pbscan
 ```
 
-It stores LiDAR, IMU and camera frames, those of the sensors the server has (the camera takes about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the saved and lost samples.
+It stores LiDAR, IMU and camera frames, those of the sensors the server has (the camera takes about 12 MB per minute for 640x480 at 10 Hz in a plain scene, more for busier or larger images). Ctrl-C stops it and prints the received and lost samples. A full disk ends it with exit code 1 and keeps what was written. A power cut costs about the last second.
 
 `playback_publisher -f run.pbscan` serves the file with the original timing. It starts paused; press Space, or pass `--autoplay` when there is no terminal. The other keys are `r` (rewind) and Right/Left (faster/slower).
 

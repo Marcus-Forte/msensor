@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <cstddef>
@@ -14,15 +13,15 @@ class IFile {
 public:
   virtual ~IFile() = default;
 
-  /// Open the underlying file for writing.
+  /// Open the underlying file for writing. Throws std::runtime_error if it
+  /// cannot.
   virtual void open(const std::string &filename) = 0;
-  /// Write a raw buffer to the file. Throws std::runtime_error if the
-  /// underlying file is (or becomes) failed.
+  /// Hand a raw buffer to the OS. Throws std::runtime_error if it cannot.
   virtual void write(const char *data, size_t size) = 0;
-  /// Push buffered data to the OS. Throws std::runtime_error if the underlying
-  /// file is (or becomes) failed.
-  virtual void flush() = 0;
-  /// Flush and close the file.
+  /// Write what the OS still keeps in memory to the disk. May run while another
+  /// thread is in write(). Throws std::runtime_error if it cannot.
+  virtual void sync() = 0;
+  /// Close the file.
   virtual void close() = 0;
 };
 
