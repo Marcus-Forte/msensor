@@ -142,7 +142,7 @@ def _all_holds(recordings: list[Recording], settings: Settings, progress: Progre
     if with_board == 0:
         raise CalibrationError(
             f"The board is in none of the {frames} images. Check that its size and marker dictionary are the printed "
-            "ones, and that the images are sharp."
+            "ones, that it is about 1 m away or closer, and that the images are sharp."
         )
     if len(holds) < MIN_VIEWS:
         raise CalibrationError(
@@ -166,7 +166,7 @@ def _check_boards(boards: list[BoardPoints | None], poses: list[np.ndarray]) -> 
     if len(found) < MIN_VIEWS:
         raise CalibrationError(
             f"The LiDAR points of the board were found in only {len(found)} of {len(poses)} holds, at least "
-            f"{MIN_VIEWS} are needed. Hold it in the upper two thirds of the image, 0.7 to 1.5 m away and clear of "
+            f"{MIN_VIEWS} are needed. Hold it in the upper two thirds of the image, 0.7 to 1.1 m away and clear of "
             "the wall. If the camera does not look along the LiDAR's +x, set the first guess."
         )
     _check_tilt(found)

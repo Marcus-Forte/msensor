@@ -11,6 +11,8 @@ from PIL import Image
 _A4_MM = (297.0, 210.0)
 _PIXELS_PER_MM = 20
 _MM_PER_INCH = 25.4
+_ENLARGE = 2  # before the detection
+_MAX_OFF_PLANE_PX = 2.0
 MIN_CORNERS = 8
 """Of the board's inner corners, for a frame to count."""
 
@@ -90,17 +92,38 @@ class BoardSpec:
 
 
 class BoardDetector:
-    """Finds the board's corners. One per thread: OpenCV does not promise more."""
+    """Finds the board's corners. One per thread: OpenCV does not promise more.
+
+    Made for soft images: a cell of a marker can be only 3 px wide, and a camera's noise filter smears it.
+    """
 
     def __init__(self, spec: BoardSpec):
         self._spec = spec
-        self._detector = cv2.aruco.CharucoDetector(spec.charuco)
+        markers = cv2.aruco.DetectorParameters()
+        markers.perspectiveRemovePixelPerCell = 8
+        markers.perspectiveRemoveIgnoredMarginPerCell = 0.3  # the smeared edges of a cell
+        markers.errorCorrectionRate = 1.0
+        markers.adaptiveThreshWinSizeMax = 63
+        markers.polygonalApproxAccuracyRate = 0.06
+        corners = cv2.aruco.CharucoParameters()
+        corners.minMarkers = 1  # next to a corner; the default wants both
+        corners.tryRefineMarkers = True
+        self._detector = cv2.aruco.CharucoDetector(spec.charuco, corners, markers)
 
     def detect(self, gray: np.ndarray) -> np.ndarray | None:
         """The image position of every inner corner (N x 2, NaN where it is not seen), or None without a board."""
-        corners, ids, _, _ = self._detector.detectBoard(gray)
+        enlarged = cv2.resize(gray, None, fx=_ENLARGE, fy=_ENLARGE, interpolation=cv2.INTER_CUBIC)
+        corners, ids, _, _ = self._detector.detectBoard(enlarged)
         if ids is None or len(ids) < MIN_CORNERS:
             return None
+        ids = ids.ravel()
+        corners = (corners.reshape(-1, 2) + 0.5) / _ENLARGE - 0.5  # the centre of the first pixel is 0
+        # A marker that is read wrongly puts its corners elsewhere. The lens bends a board by less than this.
+        plane = self._spec.corners[ids, :2].astype(np.float32)
+        _, fits = cv2.findHomography(plane, corners, cv2.RANSAC, _MAX_OFF_PLANE_PX)
+        if fits is None or np.count_nonzero(fits) < MIN_CORNERS:
+            return None
+        fits = fits.ravel().astype(bool)
         found = np.full((self._spec.num_corners, 2), np.nan)
-        found[ids.ravel()] = corners.reshape(-1, 2)
+        found[ids[fits]] = corners[fits]
         return found

@@ -31,14 +31,15 @@ uv run calibrate.py ~/recordings     # the page is at http://localhost:8082
 
 **1. Print the board.** Download it on the page, or `uv run calibrate.py --make-board board.pdf`. It is a ChArUco board
 for A4. Print it at 100 %, not fitted to the page, on matte paper. Measure a square and enter that size if it is not
-38 mm: an error there goes straight into the distances. Glue it flat onto something stiff. The middle of a larger flat
-panel is better, since the LiDAR can use all of it: enter the panel's size.
+38 mm: an error there goes straight into the distances. Glue it onto something rigid and flat to 0.3 mm (MDF, acrylic,
+the glass of a frame), not onto canvas or cardboard: a bow of 1 mm costs 17 mm and 8 px. The middle of a larger flat
+panel is better, since the LiDAR can use all of it: enter the panel's size. Leave it at 0 if the sheet is in a recess.
 
 **2. Record** with `remote_recorder` and the camera pipeline of normal use. Another size, crop, focus or flip needs
 another calibration. Keep one recording running and hold the board, or the rig, still for about 3 s in each pose:
 
-- About 15 poses 0.7 to 1.5 m away, tilted by 30 to 40 degrees, each time in another direction. The tilts matter more
-  than the places: they are what determines the pose.
+- About 15 poses 0.7 to 1.1 m away (farther off, a real camera smears the markers), tilted by 30 to 40 degrees, each
+  time in another direction. The tilts matter more than the places: they are what determines the pose.
 - In these, the board is in the upper two thirds of the image: a level Mid360 sees only 7 degrees below its horizon.
 - About 6 more at the edges and in the corners of the image, the lower ones too. The LiDAR need not see the board
   there: they are for the lens.
@@ -66,4 +67,4 @@ How it works (`calibration/`):
   because errors of lens and pose partly cancel there.
 
 In mslam's simulator (A4 board, 22 holds, 2 cm range noise, four different sets of poses) the result was within 0.3
-degrees, 3 mm and 3 px (rms, 2 m away) of the truth. It has no motion blur, no lens distortion and no range bias.
+degrees, 5 mm and 3 px (rms, 2 m away) of the truth. It has no motion blur, no lens distortion and no range bias.

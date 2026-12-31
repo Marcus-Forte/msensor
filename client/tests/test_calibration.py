@@ -81,6 +81,19 @@ class BoardTest(Folder):
         side = np.nanmean(np.diff(found.reshape(4, 6, 2)[:, :, 0], axis=1)) * 297 / 1485
         self.assertAlmostEqual(side, 38, delta=0.1)
 
+    def test_finds_the_board_in_a_soft_image(self) -> None:
+        rig = Rig()
+        for pose in rig.board_poses(4, tilt_deg=35):
+            pose[:3, 3] *= 1.05 / pose[2, 3]
+            image = cv2.GaussianBlur(rig.image(pose), (0, 0), 1.6)
+            image = np.clip(image * 0.6 + rig.random.normal(20, 3, image.shape), 0, 255).astype(np.uint8)
+            found = BoardDetector(rig.spec).detect(image)
+            seen = np.isfinite(found[:, 0])
+            self.assertGreaterEqual(np.count_nonzero(seen), 18)
+            error = np.linalg.norm(found[seen] - rig.corners(pose, noise_px=0.0)[seen], axis=1)
+            self.assertLess(error.max(), 0.6)
+        self.assertIsNone(BoardDetector(rig.spec).detect(rig.image(None)))
+
     def test_refuses_impossible_boards(self) -> None:
         for wrong in (dict(marker_mm=40), dict(columns=2), dict(dictionary="NO"), dict(panel_mm=(100, 100))):
             with self.assertRaises(ValueError, msg=wrong):
