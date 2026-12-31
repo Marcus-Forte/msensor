@@ -2,6 +2,7 @@
 #include "msensor/conversions/camera_conversions.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/file/file.hh"
+#include "msensor/log/log.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "msensor/recorder/scan_recorder.hh"
 #include "recording.pb.h"
@@ -376,23 +377,6 @@ TEST(ScanPlayerTest, MissingFileThrows) {
   EXPECT_THROW(ScanPlayer("/nonexistent/recording.pbscan"), std::runtime_error);
 }
 
-TEST(ScanPlayerTest, TruncatedEntryThrows) {
-  ScratchDir dir;
-  const auto path = dir / "truncated.pbscan";
-  {
-    ScanRecorder recorder(std::make_shared<File>());
-    recorder.start(path.string());
-    recorder.record(makeScan(1, 100));
-  }
-  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 10);
-  ScanPlayer player(path);
-  EXPECT_THROW(player.next(), std::runtime_error);
-
-  std::filesystem::resize_file(path, 5); // not even a whole size prefix
-  ScanPlayer short_player(path);
-  EXPECT_THROW(short_player.next(), std::runtime_error);
-}
-
 TEST(ScanPlayerTest, ReleasesMappingAndDescriptor) {
   ScratchDir dir;
   const auto path = dir / "lifetime.pbscan";
@@ -495,7 +479,6 @@ TEST(CameraRecording, AnEntryOfAnUnknownKindIsReadAsEmptyAndSkippable) {
       ("msensor_unknown_" + std::to_string(::getpid()) + ".pbscan");
   std::filesystem::remove(path);
   appendRawEntry(path, kUnknownEntry);
-  appendRawEntry(path, ""); // an entry with nothing set
   sensors::RecordingEntry imu;
   imu.mutable_imu()->set_ax(1.0F);
   appendRawEntry(path, imu.SerializeAsString());
@@ -503,16 +486,14 @@ TEST(CameraRecording, AnEntryOfAnUnknownKindIsReadAsEmptyAndSkippable) {
   ScanPlayer player(path);
   EXPECT_FALSE(player.contains(sensors::RecordingEntry::kCamera));
   EXPECT_TRUE(player.contains(sensors::RecordingEntry::kImu));
-  for (int i = 0; i < 2; ++i) {
-    ASSERT_TRUE(player.next());
-    EXPECT_EQ(player.getLastEntry().entry_case(),
-              sensors::RecordingEntry::ENTRY_NOT_SET);
-  }
+  ASSERT_TRUE(player.next());
+  EXPECT_EQ(player.getLastEntry().entry_case(),
+            sensors::RecordingEntry::ENTRY_NOT_SET);
   ASSERT_TRUE(player.next());
   EXPECT_TRUE(player.getLastEntry().has_imu());
   EXPECT_FALSE(player.next());
 
-  // A damaged tail ends the walk quietly; next() is what reports it.
+  // A damaged tail ends the walk.
   std::ofstream(path, std::ios::binary | std::ios::app) << "xyz";
   ScanPlayer damaged(path);
   EXPECT_FALSE(damaged.contains(sensors::RecordingEntry::kCamera));
@@ -560,8 +541,184 @@ TEST(CameraRecording, NextSensorStampLooksPastFramesWithoutMovingThePlayer) {
     player.reset(); // the second round starts over
   }
 
-  // A file cut inside the scan: nothing to look ahead to, and no error yet.
+  // A file cut inside the scan: nothing to look ahead to.
   std::filesystem::resize_file(path, std::filesystem::file_size(path) / 3);
   ScanPlayer damaged(path);
   EXPECT_FALSE(damaged.nextSensorStamp().has_value());
+}
+
+// --- Recordings that are not whole, as a power cut leaves them. -------------
+
+namespace {
+
+/// Counts the warnings logged while it lives.
+class Warnings {
+public:
+  Warnings() {
+    msensor::log::setSink(
+        [this](msensor::log::Level level, std::string_view message) {
+          if (level == msensor::log::Level::warn) {
+            ++count;
+            last = message;
+          }
+        });
+  }
+  ~Warnings() { msensor::log::setSink({}); }
+  int count = 0;
+  std::string last;
+};
+
+/// A recording of an IMU sample, a scan, a camera frame and an IMU sample, and
+/// where each entry ends.
+struct SmallRecording {
+  std::string bytes;
+  std::vector<size_t> ends;
+};
+
+SmallRecording smallRecording(const std::filesystem::path &path) {
+  {
+    ScanRecorder recorder(std::make_shared<File>());
+    recorder.start(path.string());
+    sensors::CameraStreamReply frame;
+    frame.mutable_header()->set_timestamp(5);
+    frame.set_image_data("jpeg");
+    recorder.record(makeImu(1));
+    recorder.record(makeScan(2, 4));
+    recorder.record(frame);
+    recorder.record(makeImu(3));
+  }
+  std::ifstream in(path, std::ios::binary);
+  SmallRecording out{{std::istreambuf_iterator<char>(in), {}}, {}};
+  for (size_t at = 0; at < out.bytes.size();) {
+    std::uint64_t size = 0;
+    std::memcpy(&size, out.bytes.data() + at, sizeof(size));
+    at += sizeof(size) + size;
+    out.ends.push_back(at);
+  }
+  return out;
+}
+
+void writeFile(const std::filesystem::path &path, const std::string &bytes) {
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << bytes;
+}
+
+size_t countEntries(ScanPlayer &player) {
+  size_t entries = 0;
+  while (player.next()) {
+    ++entries;
+  }
+  return entries;
+}
+
+/// The entries read and the warnings logged when `bytes` are played twice.
+void expectRead(const std::filesystem::path &path, const std::string &bytes,
+                size_t entries, int warnings) {
+  writeFile(path, bytes);
+  Warnings logged;
+  ScanPlayer player(path);
+  EXPECT_EQ(countEntries(player), entries);
+  EXPECT_FALSE(player.next()); // and stays at the end
+  player.reset();
+  EXPECT_EQ(countEntries(player), entries);
+  EXPECT_EQ(logged.count, warnings) << logged.last;
+}
+
+} // namespace
+
+TEST(ScanPlayerTest, ARecordingCutAnywhereIsReadUpToItsLastWholeEntry) {
+  ScratchDir dir;
+  const auto whole = smallRecording(dir / "whole.pbscan");
+  ASSERT_EQ(whole.ends.size(), 4U);
+  const auto path = dir / "cut.pbscan";
+  for (size_t length = 0; length <= whole.bytes.size(); ++length) {
+    SCOPED_TRACE(length);
+    const std::string cut = whole.bytes.substr(0, length);
+    if (length > 0 && length < whole.ends.front()) {
+      writeFile(path, cut);
+      ScanPlayer player(path);
+      EXPECT_THROW(player.next(), std::runtime_error);
+      continue;
+    }
+    size_t entries = 0;
+    while (entries < whole.ends.size() && whole.ends[entries] <= length) {
+      ++entries;
+    }
+    const bool at_an_end = length == 0 || length == whole.ends[entries - 1];
+    expectRead(path, cut, entries, at_an_end ? 0 : 1);
+  }
+}
+
+TEST(ScanPlayerTest, TheWarningNamesTheFileAndTheBytesLeftOut) {
+  ScratchDir dir;
+  const auto whole = smallRecording(dir / "whole.pbscan");
+  const auto path = dir / "cut.pbscan";
+  const std::string cut = whole.bytes.substr(0, whole.ends[1] + 3);
+  writeFile(path, cut);
+  Warnings logged;
+  ScanPlayer player(path);
+  EXPECT_EQ(countEntries(player), 2U);
+  EXPECT_NE(logged.last.find(path.string()), std::string::npos) << logged.last;
+  EXPECT_NE(logged.last.find("last 3 of " + std::to_string(cut.size())),
+            std::string::npos)
+      << logged.last;
+}
+
+TEST(ScanPlayerTest, ZerosEndTheRecording) {
+  ScratchDir dir;
+  const auto whole = smallRecording(dir / "whole.pbscan");
+  const auto path = dir / "zeros.pbscan";
+  const size_t first = whole.ends[0];
+  const size_t second = whole.ends[1];
+
+  // From within the scan to the end of the file.
+  std::string bytes = whole.bytes;
+  const size_t inside = (first + second) / 2;
+  bytes.replace(inside, std::string::npos, bytes.size() - inside, '\0');
+  expectRead(path, bytes, 1, 1);
+
+  // From the end of an entry on, also no multiple of 8 of them.
+  for (const size_t zeros : {3U, 8U, 13U, 4096U}) {
+    SCOPED_TRACE(zeros);
+    expectRead(path, whole.bytes.substr(0, second) + std::string(zeros, '\0'),
+               2, 1);
+  }
+
+  // A hole with whole entries behind it: nothing is looked for behind it.
+  bytes = whole.bytes;
+  bytes.replace(first, second - first, second - first, '\0');
+  expectRead(path, bytes, 1, 1);
+  EXPECT_FALSE(ScanPlayer(path).contains(sensors::RecordingEntry::kCamera));
+}
+
+TEST(ScanPlayerTest, AnEntryThatDoesNotParseEndsTheRecording) {
+  ScratchDir dir;
+  const auto whole = smallRecording(dir / "whole.pbscan");
+  const auto path = dir / "garbled.pbscan";
+  std::string bytes = whole.bytes;
+  const size_t payload = whole.ends[0] + sizeof(std::uint64_t);
+  bytes.replace(payload, whole.ends[1] - payload, whole.ends[1] - payload,
+                '\xff');
+  expectRead(path, bytes, 1, 1);
+
+  // Once next() is there, the walks stop there too.
+  Warnings logged;
+  ScanPlayer player(path);
+  EXPECT_EQ(countEntries(player), 1U);
+  EXPECT_FALSE(player.contains(sensors::RecordingEntry::kCamera));
+  player.reset();
+  EXPECT_TRUE(player.contains(sensors::RecordingEntry::kImu));
+  EXPECT_FALSE(player.contains(sensors::RecordingEntry::kCamera));
+  ASSERT_TRUE(player.next());
+  EXPECT_FALSE(player.nextSensorStamp().has_value());
+}
+
+TEST(ScanPlayerTest, AFileThatIsNoRecordingThrows) {
+  ScratchDir dir;
+  const auto path = dir / "pointer.pbscan";
+  writeFile(path, "version https://git-lfs.github.com/spec/v1\n"
+                  "oid sha256:0123456789abcdef\nsize 123\n");
+  ScanPlayer player(path);
+  EXPECT_THROW(player.next(), std::runtime_error);
+  EXPECT_THROW(player.next(), std::runtime_error);
+  EXPECT_FALSE(player.contains(sensors::RecordingEntry::kScan));
 }

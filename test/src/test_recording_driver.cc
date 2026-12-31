@@ -184,6 +184,33 @@ TEST(RecordingSensorDriver, ClearingCallbackWaitsForRunningCallback) {
   EXPECT_EQ(calls.load(), calls_after_clear);
 }
 
+// A power cut leaves the last entry partial.
+TEST(RecordingSensorDriver, PlaysACutOffRecordingToItsEnd) {
+  RecordingFixture recording("cut");
+  std::filesystem::resize_file(recording.path,
+                               std::filesystem::file_size(recording.path) - 10);
+  const size_t n = recording.entries.size() - 1;
+  msensor::RecordingSensorDriver driver(recording.path, 0.0);
+  Sink sink;
+  sink.attach(driver);
+  driver.startSampling();
+  for (size_t round = 1; round <= 2; ++round) {
+    SCOPED_TRACE(round);
+    ASSERT_TRUE(sink.waitFor(round * n));
+    for (int i = 0; i < 200 && !driver.isFinished(); ++i) {
+      std::this_thread::sleep_for(5ms);
+    }
+    ASSERT_TRUE(driver.isFinished());
+    if (round == 1) {
+      driver.requestReset();
+      driver.setPaused(false);
+    }
+  }
+  driver.stopSampling();
+  std::lock_guard lock(sink.m);
+  EXPECT_EQ(sink.received.size(), 2 * n);
+}
+
 TEST(RecordingSensorDriver, RejectsNegativeSpeed) {
   RecordingFixture recording("speed");
   EXPECT_THROW(msensor::RecordingSensorDriver(recording.path, -1.0),

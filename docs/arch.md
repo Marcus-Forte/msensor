@@ -166,7 +166,7 @@ flowchart LR
     camera --> server
 ```
 
-A `.pbscan` file is a sequence of entries. Each is a native-endian `uint64` byte count and a serialized `sensors::RecordingEntry` (`proto/recording.proto`): a scan, an IMU sample or a camera frame as it was streamed. Readers skip the kinds they do not know, so new kinds can be added. `ScanRecorder` flushes after every entry, so a killed recorder loses at most the last one.
+A `.pbscan` file is a sequence of entries. Each is a native-endian `uint64` byte count and a serialized `sensors::RecordingEntry` (`proto/recording.proto`): a scan, an IMU sample or a camera frame as it was streamed. Readers skip the kinds they do not know, so new kinds can be added. `ScanRecorder` flushes after every entry, so a killed recorder loses at most the last one. A power cut can leave a file that ends within an entry or has a hole of zeros. `ScanPlayer` ends a recording before the first entry that is not whole and logs how much it leaves out.
 
 `RecordingSensorDriver` paces the playback by the LiDAR and IMU stamps. A frame keeps its distance from the frame before it, but stays between the scans and IMU samples around it in the file, because the camera may be on another clock. Frames without a scan or IMU sample before them are paced by their own stamps.
 

@@ -1,4 +1,5 @@
 #include "msensor/recorder/scan_player.hh"
+#include "msensor/log/log.hh"
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -24,7 +25,7 @@ bool isKind(const char *data, std::size_t size,
 }
 } // namespace
 
-ScanPlayer::ScanPlayer(const std::filesystem::path &file) {
+ScanPlayer::ScanPlayer(const std::filesystem::path &file) : file_(file) {
   const int fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd == -1) {
     if (errno == ENOENT) {
@@ -42,6 +43,7 @@ ScanPlayer::ScanPlayer(const std::filesystem::path &file) {
                              ": " + std::strerror(error));
   }
   num_bytes_ = static_cast<std::size_t>(file_stat.st_size);
+  end_ = num_bytes_;
 
   // mmap() rejects empty mappings; an empty file simply has no entries.
   if (num_bytes_ > 0) {
@@ -63,25 +65,24 @@ ScanPlayer::~ScanPlayer() {
 }
 
 bool ScanPlayer::next() {
-  if (offset_ >= num_bytes_) {
-    return false;
+  const char *data = nullptr;
+  std::size_t size = 0;
+  if (entryAt(offset_, data, size) &&
+      entry_.ParseFromArray(data, static_cast<int>(size))) {
+    offset_ += sizeof(std::uint64_t) + size;
+    return true;
   }
-  std::uint64_t msg_size;
-  if (num_bytes_ - offset_ < sizeof(msg_size)) {
-    throw std::runtime_error("Truncated recording entry size.");
+  if (offset_ < end_) { // bytes are left that are not a whole entry
+    if (offset_ == 0) {
+      throw std::runtime_error("Not a recording, or damaged from its start: " +
+                               file_.string());
+    }
+    log::warn("{}: an entry is not whole, leaving out the last {} of {} bytes",
+              file_.string(), num_bytes_ - offset_, num_bytes_);
+    end_ = offset_;
+    ahead_valid_ = false; // it may have looked past the new end
   }
-  std::memcpy(&msg_size, memory_map_ + offset_, sizeof(msg_size));
-  offset_ += sizeof(msg_size);
-  if (msg_size > num_bytes_ - offset_ ||
-      msg_size > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
-    throw std::runtime_error("Invalid recording entry size.");
-  }
-  if (!entry_.ParseFromArray(memory_map_ + offset_,
-                             static_cast<int>(msg_size))) {
-    throw std::runtime_error("Failed to parse recording entry.");
-  }
-  offset_ += msg_size;
-  return true;
+  return false;
 }
 
 void ScanPlayer::reset() {
@@ -92,12 +93,13 @@ void ScanPlayer::reset() {
 bool ScanPlayer::entryAt(std::size_t offset, const char *&data,
                          std::size_t &size) const {
   std::uint64_t stored = 0;
-  if (num_bytes_ - offset < sizeof(stored)) {
+  if (end_ - offset < sizeof(stored)) {
     return false;
   }
   std::memcpy(&stored, memory_map_ + offset, sizeof(stored));
   offset += sizeof(stored);
-  if (stored > num_bytes_ - offset) {
+  if (stored == 0 || stored > end_ - offset ||
+      stored > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
     return false;
   }
   data = memory_map_ + offset;
@@ -122,7 +124,7 @@ std::optional<std::uint64_t> ScanPlayer::nextSensorStamp() {
     return ahead_stamp_;
   }
   ahead_valid_ = true;
-  ahead_offset_ = num_bytes_;
+  ahead_offset_ = end_;
   ahead_stamp_.reset();
 
   const char *data = nullptr;
@@ -133,8 +135,7 @@ std::optional<std::uint64_t> ScanPlayer::nextSensorStamp() {
     if (!scan && !isKind(data, size, sensors::RecordingEntry::kImu)) {
       continue;
     }
-    if (size <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
-        ahead_entry_.ParseFromArray(data, static_cast<int>(size))) {
+    if (ahead_entry_.ParseFromArray(data, static_cast<int>(size))) {
       ahead_offset_ = offset;
       ahead_stamp_ = scan ? ahead_entry_.scan().header().timestamp()
                           : ahead_entry_.imu().header().timestamp();
