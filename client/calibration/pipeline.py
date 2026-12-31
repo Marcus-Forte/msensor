@@ -1,14 +1,13 @@
-"""From recordings to a calibration."""
+"""From holds to a calibration."""
 
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from calibration.board import BoardSpec
 from calibration.geometry import apply, inverse, lidar_from_camera, pose_difference
-from calibration.holds import Hold, HoldSettings, detect_board, find_holds
-from calibration.lens import MIN_VIEWS, Lens, Pinhole, calibrate_lens, closest_pinhole, image_coverage
+from calibration.holds import Hold, HoldSettings
+from calibration.lens import MIN_VIEWS, Lens, Pinhole, calibrate_lens, closest_pinhole, image_coverage, lens_guess
 from calibration.planes import (
     SEARCH,
     BoardPoints,
@@ -18,7 +17,6 @@ from calibration.planes import (
     solve_extrinsics,
     weakest_tilt,
 )
-from calibration.recording import Recording
 
 MIN_TILT = 0.08
 """Of weakest_tilt(): below it a direction is undetermined."""
@@ -26,14 +24,12 @@ _GOOD_TILT = 0.15
 _GOOD_HOLDS = 12
 _GOOD_COVERAGE = 0.4
 _GOOD_POSITION = 0.01  # m
-_GOOD_PX = 4.0  # what mslam's colouring tolerates
+GOOD_PX = 4.0  # what mslam's colouring tolerates
 _CHECK_DEPTH = 2.0  # m, of the points whose place in the image is compared
-
-Progress = Callable[[str, float], None]
 
 
 class CalibrationError(RuntimeError):
-    """The recordings do not determine the calibration. The message says what is missing."""
+    """The holds do not determine the calibration. The message tells the user what is missing."""
 
 
 @dataclass(frozen=True)
@@ -43,8 +39,15 @@ class Settings:
     # The first guess of the camera's pose in the LiDAR frame, in mslam's convention.
     guess_translation: tuple[float, float, float] = (0.0, 0.0, 0.0)  # m
     guess_rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)  # roll, pitch, yaw
+    guess_field_of_view_deg: float = 68.0  # horizontal; only to show holds that do not give a calibration
     # Not estimated, as nothing moves in a hold: only passed on to mslam's block.
     time_offset_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class FoundHolds:
+    holds: list[Hold]
+    image_size: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,8 @@ class Calibration:
     coverage: float  # image_coverage()
     halves: tuple[float, float, float] | None  # deg, m and px (rms) between the calibrations from every other hold
     black_offset: float  # m: how much farther the LiDAR sees black squares than the rest of the board
-    warnings: list[str] = field(default_factory=list)
+    needs: list[str] = field(default_factory=list)  # why more holds are needed; empty: it is good enough
+    warnings: list[str] = field(default_factory=list)  # what more holds do not change
 
     @property
     def with_lidar(self) -> list[HoldResult]:
@@ -99,57 +103,44 @@ class _Solution:
     weights: np.ndarray  # of the holds with LiDAR points
 
 
-def calibrate(
-    recordings: list[Recording], settings: Settings = Settings(), progress: Progress = lambda *_: None
-) -> Calibration:
-    """Throws RecordingError or CalibrationError, whose messages are meant for the user."""
-    holds, image_size = _all_holds(recordings, settings, progress)
-    progress("Lens", 0.0)
-    holds, lens, poses = _without_bad_views(holds, settings.board, image_size)
+def calibrate(found: FoundHolds, settings: Settings = Settings()) -> Calibration:
+    """Throws CalibrationError."""
+    holds = found.holds
+    if len(holds) < MIN_VIEWS:
+        count = f"{len(holds)} hold{'' if len(holds) == 1 else 's'}"
+        raise CalibrationError(f"{count}; the first result comes with {MIN_VIEWS} or a few more.")
+    holds, lens, poses = _without_bad_views(holds, settings.board, found.image_size)
     _check_tilt(poses)  # first of all: without tilts the lens is wrong too, and nothing is where it should be
 
     # LiDAR points on the boards, cut out again with every better pose.
-    clouds = []
-    for index, hold in enumerate(holds):
-        progress("Reading the LiDAR points", index / len(holds))
-        clouds.append(hold.recording.points(hold.scans))
     pose = lidar_from_camera(np.array(settings.guess_translation), np.radians(settings.guess_rotation_deg))
     boards: list[BoardPoints | None] = []
-    for step, margin in enumerate(SEARCH):
-        progress("Fitting the board planes", step / len(SEARCH))
+    for margin in SEARCH:
         boards = [
-            cut_board(cloud, pose @ board_pose, settings.board, margin, seed=index)
-            for index, (cloud, board_pose) in enumerate(zip(clouds, poses))
+            cut_board(hold.points, pose @ board_pose, settings.board, margin, seed=index)
+            for index, (hold, board_pose) in enumerate(zip(holds, poses))
         ]
         _check_boards(boards, poses)
         pose, _ = _extrinsics(pose, poses, boards)
 
     solution = _solve(holds, boards, settings.board, lens, pose)
-    return _assess(holds, boards, solution, settings, progress)
+    return _assess(holds, boards, solution, settings)
 
 
-def _all_holds(recordings: list[Recording], settings: Settings, progress: Progress) -> tuple[list[Hold], tuple]:
-    holds, sizes, with_board, frames = [], set(), 0, 0
-    for recording in recordings:
-        name = f"Looking for the board in {recording.path.name}"
-        detections = detect_board(recording, settings.board, lambda fraction: progress(name, fraction))
-        holds += find_holds(recording, detections, settings.holds)
-        sizes.add(detections.image_size)
-        with_board += detections.num_with_board
-        frames += recording.num_frames
-    if len(sizes) > 1:
-        raise CalibrationError("The recordings have images of different sizes: they need a calibration each.")
-    if with_board == 0:
-        raise CalibrationError(
-            f"The board is in none of the {frames} images. Check that its size and marker dictionary are the printed "
-            "ones, that it is about 1 m away or closer, and that the images are sharp."
-        )
-    if len(holds) < MIN_VIEWS:
-        raise CalibrationError(
-            f"Only {len(holds)} holds found, at least {MIN_VIEWS} are needed and 15 to 20 are good. The board is in "
-            f"{with_board} of {frames} images: hold it still for about 3 s in each pose, or allow more motion."
-        )
-    return holds, sizes.pop()
+def first_guess(settings: Settings, image_size: tuple[int, int]) -> tuple[Lens, np.ndarray]:
+    """The lens and lidar_from_camera to show holds with that do not give a calibration."""
+    pose = lidar_from_camera(np.array(settings.guess_translation), np.radians(settings.guess_rotation_deg))
+    return lens_guess(image_size, settings.guess_field_of_view_deg), pose
+
+
+def place_holds(found: FoundHolds, spec: BoardSpec, lens: Lens, lidar_from_camera: np.ndarray) -> list[HoldResult]:
+    """Where the boards of the holds are with a lens and a pose that did not come from these holds."""
+    results = []
+    for index, hold in enumerate(found.holds):
+        board_pose, error = lens.board_pose(hold.corners, spec.corners)
+        board = cut_board(hold.points, lidar_from_camera @ board_pose, spec, SEARCH[0], seed=index)
+        results.append(HoldResult(hold, board_pose, error, board))
+    return results
 
 
 def _without_bad_views(holds: list[Hold], board: BoardSpec, image_size: tuple) -> tuple[list[Hold], Lens, list]:
@@ -167,7 +158,8 @@ def _check_boards(boards: list[BoardPoints | None], poses: list[np.ndarray]) -> 
         raise CalibrationError(
             f"The LiDAR points of the board were found in only {len(found)} of {len(poses)} holds, at least "
             f"{MIN_VIEWS} are needed. Hold it in the upper two thirds of the image, 0.7 to 1.1 m away and clear of "
-            "the wall. If the camera does not look along the LiDAR's +x, set the first guess."
+            "the wall. If the camera does not look along the LiDAR's +x, press Stop, set the first guess under Options "
+            "and press Start again."
         )
     _check_tilt(found)
 
@@ -176,19 +168,23 @@ def _check_tilt(poses: list[np.ndarray]) -> None:
     tilt, direction = weakest_tilt(poses)
     if tilt < MIN_TILT:
         raise CalibrationError(
-            f"The board was hardly tilted {_tilt_advice(direction)}, so the calibration is not determined. "
-            "Add holds with about 30 degrees of it."
+            f"{len(poses)} holds, but the tilts that determine the calibration are missing. {_tilt_advice(direction)}, "
+            "by about 30 degrees."
         )
 
 
 def _tilt_advice(direction: np.ndarray) -> str:
-    """The turn of the board that would give its normal a component along `direction` (camera axes)."""
-    x, y, _ = np.abs(direction)
-    if x > 2 * y:
-        return "to the left and right (turned about its vertical axis)"
-    if y > 2 * x:
-        return "up and down (turned about its horizontal axis)"
-    return "in one of the diagonal directions"
+    """What gives the board's normal a component along `direction` (camera axes), for who holds the board."""
+    x, y, _ = direction
+    if abs(x) > 2 * abs(y):
+        return "Push your left hand forward in some holds and your right hand in others"
+    if abs(y) > 2 * abs(x):
+        return "Lean the top of the board towards the camera in some holds and away from it in others"
+    hands = ("left", "right") if x * y < 0 else ("right", "left")
+    return (
+        f"Lean the top of the board towards the camera and push your {hands[0]} hand forward in some holds, and lean it "
+        f"away and push your {hands[1]} hand forward in others"
+    )
 
 
 def _extrinsics(guess: np.ndarray, poses: list[np.ndarray], boards: list[BoardPoints | None]):
@@ -210,7 +206,7 @@ def _determined(boards: list[BoardPoints | None], poses: list[np.ndarray]) -> bo
 
 
 def _assess(
-    holds: list[Hold], boards: list[BoardPoints | None], solution: _Solution, settings: Settings, progress: Progress
+    holds: list[Hold], boards: list[BoardPoints | None], solution: _Solution, settings: Settings
 ) -> Calibration:
     def solve_some(chosen: list[int]) -> _Solution:
         return _solve(
@@ -226,7 +222,6 @@ def _assess(
     results, others = [], []
     weights = iter(solution.weights)
     for index, board in enumerate(boards):
-        progress("Checking against each hold", index / len(holds))
         others.append(solve_some(everything[:index] + everything[index + 1 :]))
         result = HoldResult(
             holds[index], solution.camera_from_board[index], float(solution.reprojection_px[index]), board
@@ -263,6 +258,7 @@ def _assess(
         halves=halves,
         black_offset=_black_offset(results, solution.lidar_from_camera, settings.board),
     )
+    calibration.needs.extend(_needs(calibration))
     calibration.warnings.extend(_warnings(calibration))
     return calibration
 
@@ -309,33 +305,34 @@ def _black_offset(results: list[HoldResult], pose: np.ndarray, spec: BoardSpec) 
     return float(np.median(differences)) if differences else float("nan")
 
 
-def _warnings(calibration: Calibration) -> list[str]:
-    warnings = []
+def _needs(calibration: Calibration) -> list[str]:
+    needs = []
     uncertainty, used = calibration.uncertainty, calibration.with_lidar
     if len(used) < _GOOD_HOLDS:
-        warnings.append(f"Only {len(used)} holds are seen by both sensors; 15 to 20 are good.")
+        needs.append(f"Both sensors saw the board in {len(used)} holds; {_GOOD_HOLDS} or more are good.")
     if calibration.tilt < _GOOD_TILT:
         directions = weakest_tilt([result.camera_from_board for result in used])[1]
-        warnings.append(f"The board was little tilted {_tilt_advice(directions)}: add such holds.")
+        needs.append(f"Some tilts are missing. {_tilt_advice(directions)}, by about 30 degrees.")
     if calibration.coverage < _GOOD_COVERAGE:
-        warnings.append(
-            f"The board was seen in only {calibration.coverage:.0%} of the image: the lens values are a guess elsewhere."
+        needs.append(
+            f"The board was in {calibration.coverage:.0%} of the image; {_GOOD_COVERAGE:.0%} is good. Hold it near the "
+            "corners of the image too."
         )
-    if uncertainty.image_px > _GOOD_PX or uncertainty.translation.max() > _GOOD_POSITION:
-        warnings.append(
-            f"The result is uncertain: {uncertainty.image_px:.1f} px in the image and up to "
-            f"{uncertainty.translation.max() * 1000:.0f} mm in position. More holds, tilts and a larger panel help."
+    if uncertainty.image_px > GOOD_PX or uncertainty.translation.max() > _GOOD_POSITION:
+        needs.append(
+            f"The result is still uncertain: ± {uncertainty.image_px:.1f} px in the image ({GOOD_PX:.0f} is good) and "
+            f"± {uncertainty.translation.max() * 1000:.0f} mm in position ({_GOOD_POSITION * 1000:.0f} is good)."
         )
+    return needs
+
+
+def _warnings(calibration: Calibration) -> list[str]:
+    warnings = []
     bad = [str(i + 1) for i, r in enumerate(calibration.holds) if r.board is not None and r.weight < 0.5]
     if bad:
         warnings.append(f"Holds that do not fit the others and count less: {', '.join(bad)}.")
-    if calibration.pinhole.max_error_px > _GOOD_PX:
+    if calibration.pinhole.max_error_px > GOOD_PX:
         warnings.append(
             f"mslam's camera model has no distortion: its block is off by up to {calibration.pinhole.max_error_px:.1f} px."
         )
-    for recording in {id(r.hold.recording): r.hold.recording for r in calibration.holds}.values():
-        if recording.bytes_left_out:
-            warnings.append(
-                f"{recording.path.name} ends in a damaged entry; {recording.bytes_left_out} bytes left out."
-            )
     return warnings

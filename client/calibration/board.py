@@ -68,6 +68,10 @@ class BoardSpec:
         size = self.panel_mm or (self.columns * self.square_mm, self.rows * self.square_mm)
         return np.array(size) / 2000
 
+    def picture(self, square_px: int) -> np.ndarray:
+        """The pattern alone, gray, its top left square first."""
+        return self.charuco.generateImage((self.columns * square_px, self.rows * square_px), marginSize=0)
+
     def write_page(self, path: Path) -> None:
         """An A4 page (landscape) with the board in its true size, as PDF or PNG."""
         if path.suffix.lower() not in (".pdf", ".png"):

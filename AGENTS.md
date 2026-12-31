@@ -28,8 +28,8 @@ Layout: abstract interfaces in `include/msensor/interface/`; the in-process pub/
 - Tests that need real gRPC use fixed ports and belong in the suites `SensorsServerTest`, `TestClientServer` or `ClientServerContent`, which `test-tsan` excludes by name.
 - Tests may use only GStreamer's core and base plugins: the build image has no others (no `jpegenc`, no `v4l2src`).
 - After a `.proto` change, regenerate `client/proto_gen/` (`client/README.md`).
-- `client/calibration/recording.py` is a second reader of `.pbscan` files, with `ScanPlayer`'s rule for damaged ends: a change to one needs the other.
-- The Python tests are not in CI: `uv run python -m unittest` in `client/`. `client/tests/synthetic.py` is a rig with a known calibration.
+- `client/calibrate.py` works only with a running server, by decision: a recording comes to it through `playback_publisher`.
+- The Python tests are not in CI: `uv run python -m unittest` in `client/`. `client/tests/synthetic.py` is a rig with a known calibration, `client/tests/fake_server.py` streams it.
 - The calibration's `camera_calibration` block and its angles (`client/calibration/geometry.py`) follow mslam's `CameraConfig.hh`.
 
 ## Gotchas

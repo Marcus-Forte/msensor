@@ -179,6 +179,11 @@ def plane_error(lidar_from_camera: np.ndarray, camera_from_board: np.ndarray, bo
     return PlaneError(float(normal @ middle + offset), float(angle))
 
 
+def tilt_deg(camera_from_board: np.ndarray) -> float:
+    """How far the board is turned from facing along the camera's view."""
+    return float(np.degrees(np.arccos(np.clip(abs(camera_from_board[2, 2]), 0.0, 1.0))))
+
+
 def weakest_tilt(camera_from_board: list[np.ndarray]) -> tuple[float, np.ndarray]:
     """How well the boards' normals span space: the smallest rms component (0 to 0.58) and its camera direction."""
     normals = np.array([pose[:3, 2] for pose in camera_from_board])

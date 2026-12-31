@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from calibration.geometry import transform
+from calibration.geometry import apply, transform
 
 # k3 needs corners close to the image's own, which a small board rarely gives.
 _FLAGS = cv2.CALIB_FIX_K3
@@ -26,6 +26,22 @@ class Lens:
         image, _ = cv2.projectPoints(np.asarray(points, np.float64), zero, zero, self.matrix, self.distortion)
         return image.reshape(-1, 2)
 
+    def enlarged(self, factor: float) -> "Lens":
+        """The lens of the same image with another size."""
+        width, height = self.image_size
+        matrix = self.matrix * factor
+        matrix[:2, 2] += (factor - 1) / 2  # the image's edge stays its edge, half a pixel before the first centre
+        matrix[2, 2] = 1.0
+        return Lens((round(width * factor), round(height * factor)), matrix, self.distortion)
+
+    def board_pose(self, view: np.ndarray, board_corners: np.ndarray) -> tuple[np.ndarray, float]:
+        """camera_from_board of a view (see calibrate_lens()) and its reprojection error (rms, px)."""
+        seen = np.isfinite(view[:, 0])
+        _, rotation, translation = cv2.solvePnP(board_corners[seen], view[seen], self.matrix, self.distortion)
+        pose = transform(cv2.Rodrigues(rotation)[0], translation)
+        error = self.project(apply(pose, board_corners[seen])) - view[seen]
+        return pose, float(np.sqrt(np.mean(np.sum(error**2, axis=1))))
+
     def rays(self, columns: int, rows: int) -> np.ndarray:
         """Points at depth 1 that show in a grid over the whole image, row by row (N x 3)."""
         rays = self._undistort(self.pixel_grid(columns, rows))
@@ -40,6 +56,14 @@ class Lens:
         criteria = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-9)
         rays = cv2.undistortPointsIter(pixels[:, None], self.matrix, self.distortion, None, None, criteria)
         return rays.reshape(-1, 2)
+
+
+def lens_guess(image_size: tuple[int, int], field_of_view_deg: float) -> Lens:
+    """A lens without distortion of that horizontal field of view."""
+    width, height = image_size
+    focal = width / 2 / np.tan(np.radians(field_of_view_deg) / 2)
+    matrix = np.array([[focal, 0.0, (width - 1) / 2], [0.0, focal, (height - 1) / 2], [0.0, 0.0, 1.0]])
+    return Lens(image_size, matrix, np.zeros(5))
 
 
 @dataclass(frozen=True)

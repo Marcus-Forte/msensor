@@ -1,13 +1,14 @@
 """Writes a calibration as JSON, as mslam's `camera_calibration` block and as a report."""
 
 import json
-from pathlib import Path
 
 import numpy as np
 
-from calibration.geometry import roll_pitch_yaw
+from calibration.board import BoardSpec
+from calibration.geometry import apply, roll_pitch_yaw
 from calibration.lens import Lens
-from calibration.pipeline import Calibration
+from calibration.pipeline import Calibration, HoldResult
+from calibration.planes import tilt_deg
 
 
 def mslam_values(calibration: Calibration) -> dict:
@@ -39,8 +40,6 @@ def to_json(calibration: Calibration) -> dict:
     for result in calibration.holds:
         hold = result.hold
         entry = {
-            "recording": hold.recording.path.name,
-            "start_s": round(hold.start_s, 2),
             "length_s": round(hold.length_s, 2),
             "reprojection_px": round(result.reprojection_px, 3),
             "lidar_points": 0 if result.board is None else len(result.board.points),
@@ -76,16 +75,12 @@ def to_json(calibration: Calibration) -> dict:
             "panel_mm": board.panel_mm,
         },
         "holds": holds,
-        "warnings": calibration.warnings,
+        "warnings": calibration.needs + calibration.warnings,
     }
 
 
-def write_json(calibration: Calibration, path: Path) -> None:
-    path.write_text(json.dumps(to_json(calibration), indent=2) + "\n")
-
-
 def read_json(name: str, text: str) -> tuple[Lens, np.ndarray]:
-    """The lens and lidar_from_camera of the text of a file written by write_json(); `name` is for the message."""
+    """The lens and lidar_from_camera of the text that to_json() gave; `name` is for the message."""
     try:
         values = json.loads(text)
         lens = Lens(
@@ -98,8 +93,32 @@ def read_json(name: str, text: str) -> tuple[Lens, np.ndarray]:
         raise ValueError(f"{name} is not a calibration of this app: {error!r}") from error
 
 
+def hold_table(holds: list[HoldResult], spec: BoardSpec) -> str:
+    """The holds as Markdown."""
+    judged = any(result.left_out_error for result in holds)
+    head = ["Hold", "Away, m", "Tilt, deg", "LiDAR points"] + ["Off, mm"] * judged
+    lines = [head, ["---:"] * len(head)]
+    for index, result in enumerate(holds):
+        away = float(np.linalg.norm(apply(result.camera_from_board, spec.centre)))
+        line = [str(index + 1), f"{away:.2f}", f"{tilt_deg(result.camera_from_board):.0f}"]
+        line.append(str(len(result.board.points)) if result.board else "none")
+        if judged:
+            line.append(f"{result.left_out_error.offset * 1000:+.1f}" if result.left_out_error else "")
+        lines.append(line)
+    return "\n".join(f"| {' | '.join(line)} |" for line in lines)
+
+
+def verdict(holds: int, to_go: int, calibration: Calibration | None, problem: str) -> str:
+    """Whether more holds are needed, as Markdown. `problem` is why there is no calibration yet."""
+    if calibration is not None and not calibration.needs:
+        return f"### Enough holds\n\n{holds} taken, and the result is good: download it below."
+    count = f"{holds} taken, " + (f"about {to_go} to go." if to_go else "a few more to go.")
+    reasons = calibration.needs if calibration is not None else [problem]
+    return "\n".join(["### More holds needed", "", count, "", *(f"- {reason}" for reason in reasons if reason)])
+
+
 def summary(calibration: Calibration) -> str:
-    """The result as Markdown, for the page and the terminal."""
+    """The result as Markdown."""
     matrix, uncertainty = calibration.lens.matrix, calibration.uncertainty
     position, turn = calibration.lidar_from_camera[:3, 3], np.degrees(roll_pitch_yaw(calibration.lidar_from_camera))
     used = calibration.with_lidar

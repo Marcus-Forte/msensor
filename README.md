@@ -147,7 +147,7 @@ The file format and the clocks behind the timestamps are described in [docs/arch
 
 ## Camera-LiDAR calibration
 
-`client/calibrate.py` finds the camera's lens values and its pose in the LiDAR frame from recordings of a printed board. See [client/README.md](client/README.md#calibration).
+`client/calibrate.py` finds the camera's lens values and its pose in the LiDAR frame, live with a running server and a printed board. See [client/README.md](client/README.md#calibration).
 
 ## Docker
 

@@ -1,8 +1,6 @@
-"""A rig with a known calibration in front of a board: what its sensors would record."""
+"""A rig with a known calibration in front of a board: what its sensors would send."""
 
-import struct
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -10,7 +8,7 @@ import numpy as np
 from calibration.board import BoardSpec
 from calibration.geometry import apply, inverse, lidar_from_camera, rotation_from_vector, transform
 from calibration.lens import Lens
-from proto_gen import camera_pb2, recording_pb2
+from proto_gen import camera_pb2, lidar_pb2
 
 WALL_X = 3.0  # m, a wall behind the board
 _BOARD_PIXELS_PER_MM = 4
@@ -98,39 +96,16 @@ class Rig:
         print_out = cv2.GaussianBlur(print_out, (0, 0), 1.2)
         return cv2.remap(print_out, source, None, cv2.INTER_LINEAR, dst=image, borderMode=cv2.BORDER_TRANSPARENT)
 
-    def write_recording(self, path: Path, poses: list[np.ndarray], hold_s: float = 2.4, pause_s: float = 0.4) -> None:
-        """Holds at 10 frames and 20 scans per second. In the pauses no board is seen."""
-        time_ns = 5_000_000_000
-        with open(path, "wb") as file:
-            for pose in poses:
-                for seen, duration in ((pose, hold_s), (None, pause_s)):
-                    jpeg = cv2.imencode(".jpg", self.image(seen), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
-                    for step in range(round(duration * 20)):
-                        write_scan(file, time_ns, self.scan(seen))
-                        if step % 2 == 0:
-                            write_frame(file, time_ns + 10_000_000, jpeg, self.lens.image_size)
-                        time_ns += 50_000_000
+
+def scan_message(stamp_ns: int, points: np.ndarray) -> lidar_pb2.PointCloud3:
+    scan = lidar_pb2.PointCloud3(
+        x=points[:, 0].tolist(), y=points[:, 1].tolist(), z=points[:, 2].tolist(), intensity=[10] * len(points)
+    )
+    scan.header.timestamp = stamp_ns
+    return scan
 
 
-def write_scan(file, stamp_ns: int, points: np.ndarray) -> None:
-    entry = recording_pb2.RecordingEntry()
-    entry.scan.header.timestamp = stamp_ns
-    entry.scan.x.extend(points[:, 0].tolist())
-    entry.scan.y.extend(points[:, 1].tolist())
-    entry.scan.z.extend(points[:, 2].tolist())
-    entry.scan.intensity.extend([10] * len(points))
-    _write(file, entry)
-
-
-def write_frame(file, stamp_ns: int, jpeg: bytes, size: tuple[int, int]) -> None:
-    entry = recording_pb2.RecordingEntry()
-    entry.camera.header.timestamp = stamp_ns
-    entry.camera.width, entry.camera.height = size
-    entry.camera.encoding = camera_pb2.MJPEG
-    entry.camera.image_data = jpeg
-    _write(file, entry)
-
-
-def _write(file, entry: recording_pb2.RecordingEntry) -> None:
-    data = entry.SerializeToString()
-    file.write(struct.pack("=Q", len(data)) + data)
+def frame_message(stamp_ns: int, jpeg: bytes, size: tuple[int, int]) -> camera_pb2.CameraStreamReply:
+    frame = camera_pb2.CameraStreamReply(width=size[0], height=size[1], encoding=camera_pb2.MJPEG, image_data=jpeg)
+    frame.header.timestamp = stamp_ns
+    return frame
