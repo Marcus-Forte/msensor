@@ -176,7 +176,7 @@ Over time I came to dislike what ROS did to my projects: it brought in a big dep
 I wanted to create a thing of my own, based on gRPC, which I like a lot. This is what I lose with it:
 
 - **Drivers.** ROS already has them for many sensors, the Mid360 and the RPLidar included. Here I write and maintain each one.
-- **Tools.** No RViz, rosbag2 or `ros2 topic`, only a small Python viewer and a recording format of its own.
+- **Tools.** No RViz, rosbag2 or `ros2 topic`, only a small Python viewer and a recording format of its own. Seeing the data is the easy part to replace, though: newer, modern libraries like [viser](https://github.com/viser-project/viser), which the [Python viewer](client/README.md) uses, are a convenient way to do it quickly and simply. That costs one Python package instead of a ROS installation, and shows point clouds, images and plots in the browser.
 - **Transforms and time alignment.** No tf2 or `message_filters`. Samples carry no frame ID, so a consumer has to know where each sensor is mounted and match the stamps itself.
 - **Networking.** No discovery, encryption, authentication or best-effort delivery. gRPC runs over TCP, so on a poor link a lost packet delays the samples behind it.
 - **Ecosystem.** Nav2, robot_localization and many other packages expect ROS topics, and msensor has no bridge to them.
