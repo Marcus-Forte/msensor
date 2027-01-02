@@ -14,7 +14,7 @@ More documentation:
 
 - [docs/arch.md](docs/arch.md): architecture, with diagrams.
 - [docs/sampling-threads.md](docs/sampling-threads.md): threads, queues and drops.
-- [client/README.md](client/README.md): Python viewer.
+- [client/README.md](client/README.md): Python viewer and camera-LiDAR calibration.
 - [deployment/readme.md](deployment/readme.md): Docker images.
 
 ## Quick start
@@ -144,6 +144,10 @@ It stores LiDAR, IMU and camera frames, those of the sensors the server has (the
 `playback_publisher -f run.pbscan` serves the file with the original timing. It starts paused; press Space, or pass `--autoplay` when there is no terminal. The other keys are `r` (rewind) and Right/Left (faster/slower).
 
 The file format and the clocks behind the timestamps are described in [docs/arch.md](docs/arch.md#recordings).
+
+## Camera-LiDAR calibration
+
+`client/calibrate.py` finds the camera's lens values and its pose in the LiDAR frame, live with a running server and a printed board. See [client/README.md](client/README.md#calibration).
 
 ## Docker
 

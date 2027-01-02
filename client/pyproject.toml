@@ -7,7 +7,9 @@ requires-python = ">=3.14"
 dependencies = [
     "grpcio==1.78.0",
     "grpcio-tools==1.78.0",
-    "opencv-python>=4.12.0.88",
+    "numpy>=2.3.0", # before it, Python 3.14 makes ~a and abs(a) overwrite a large array a
+    "opencv-python>=4.14,<5", # 4.12 puts the corners of a ChArUco board 0.5 px off
+    "pillow>=12.0.0",
     "ruff>=0.15.5",
     "viser>=1.1.1",
 ]
